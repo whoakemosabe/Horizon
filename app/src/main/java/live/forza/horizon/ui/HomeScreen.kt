@@ -1,6 +1,13 @@
 package live.forza.horizon.ui
 
+import android.Manifest
+import android.graphics.RenderEffect
+import android.graphics.RuntimeShader
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -11,6 +18,10 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -33,7 +44,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -42,70 +55,136 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.shapes.Capsule
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import live.forza.horizon.data.SamplePlace
+import live.forza.horizon.data.Store
+import live.forza.horizon.data.Sun
+import live.forza.horizon.data.codeLabel
+import live.forza.horizon.data.degrees
 import live.forza.horizon.sky.SkyState
 import live.forza.horizon.sky.SkyView
 import live.forza.horizon.sky.smooth
 import live.forza.horizon.update.UpdateState
 import live.forza.horizon.update.Updater
-import kotlin.math.roundToInt
+import org.intellij.lang.annotations.Language
+
+
+/** Asks for the location once, keeps the weather fresh, and shows a first screen until there is some. */
+@Composable
+fun HomeScreen(stats: FrameStats) {
+    val store = Store.get(LocalContext.current)
+    val scope = rememberCoroutineScope()
+    var cities by remember { mutableStateOf(false) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) scope.launch { store.refresh(15) }
+    }
+    LifecycleResumeEffect(Unit) {
+        val job = scope.launch {
+            while (true) { store.refresh(15); delay(5 * 60_000L) }
+        }
+        onPauseOrDispose { job.cancel() }
+    }
+    LaunchedEffect(Unit) { if (!store.canLocate && store.spots.isEmpty()) ask.launch(Manifest.permission.ACCESS_COARSE_LOCATION) }
+
+    val spot = store.spot
+    val weather = spot?.let { store.weather[it.id] }
+    val state = remember { mutableStateOf<SkyState?>(null) }
+    if (spot != null && weather != null) {
+        val s = state.value ?: SkyState(spot, weather).also { state.value = it }
+        WeatherScreen(s, store, stats) { cities = true }
+    } else Column(
+        Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF0B1A3C), Color(0xFF2B4C77)))).padding(28.dp),
+        Arrangement.Center, Alignment.CenterHorizontally,
+    ) {
+        Text(spot?.name ?: "Horizon", fontSize = 32.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            if (store.loading) "Getting the weather" else store.problem ?: "Use your location, or add a city.",
+            Modifier.padding(top = 10.dp, bottom = 24.dp), color = Soft, textAlign = TextAlign.Center,
+        )
+        if (!store.loading) {
+            if (spot == null) Pill(if (store.canLocate) "Try again" else "Use my location") {
+                if (store.canLocate) scope.launch { store.refresh(0) } else ask.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+            } else Pill("Try again") { scope.launch { store.refresh(0) } }
+            Text(
+                "Add a city", Modifier.padding(top = 8.dp).clickable(role = Role.Button) { cities = true }.padding(16.dp),
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+    if (cities) CitiesPanel(store, scope, { store.index = it }) { cities = false }
+}
 
 @Composable
-fun HomeScreen(stats: FrameStats) = BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF0A1428))) {
-    val density = LocalDensity.current
-    val dp = density.density
+private fun WeatherScreen(state: SkyState, store: Store, stats: FrameStats, openCities: () -> Unit) =
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF0A1428))) {
+    val dp = LocalDensity.current.density
     val screen = maxHeight
+    val wide = maxWidth.value * dp
     val top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    val state = remember { SkyState(SamplePlace) }
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
-    val band = remember { RubberBand(scope) { screen.value * dp * .6f } }
+    val haptics = LocalHapticFeedback.current
+    val band = remember {
+        RubberBand(scope, { screen.value * dp * .6f }) { pull ->
+            if (pull > 90 * dp) {
+                haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                scope.launch { store.refresh(0) }
+            }
+        }
+    }
     val backdrop = rememberLayerBackdrop()
-    var options by remember { mutableStateOf(Options(lens = true, stats = true, sharp = false)) }
+    var options by remember { mutableStateOf(Options(lens = true, stats = false, sharp = false)) }
     var panel by remember { mutableStateOf(false) }
 
     val collapse = 190 * dp
     fun progress() = smooth(0f, collapse, scroll.value.toFloat())
 
-    // The sky moves at up to 60 frames a second; scrolling and springs run at the screen's own rate.
     LaunchedEffect(state) {
         var last = 0L
+        var clock = 0f
         while (true) withFrameNanos { now ->
             if (last == 0L) last = now
             val dt = (now - last) / 1e9f
+            // The sky moves at up to 60 frames a second; scrolling runs at the screen's own rate.
             if (dt > .0135f) {
                 last = now
                 state.step(dt.coerceAtMost(.04f), scroll.value - band.pull)
+                clock += dt
+                if (clock > 30) { clock = 0f; state.now = System.currentTimeMillis() / 1000.0 }
             }
         }
     }
@@ -119,18 +198,41 @@ fun HomeScreen(stats: FrameStats) = BoxWithConstraints(Modifier.fillMaxSize().ba
         }
     }
 
+    // Changing city: the page slides out and fades, the sky melts into the next one.
+    val slide = remember { Animatable(0f) }
+    fun fade() = 1 - smooth(.05f, .42f, abs(slide.value) / wide)
+    var speed by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(store.index, store.spot, store.spot?.let { store.weather[it.id] }) {
+        val s = store.spot ?: return@LaunchedEffect
+        val w = store.weather[s.id] ?: return@LaunchedEffect
+        if (s.id != state.spot.id) {
+            val from = store.spots.indexOfFirst { it.id == state.spot.id }
+            val dir = if (from >= 0 && from > store.index) -1 else 1
+            slide.animateTo(-dir * wide * .45f, spring(1f, 420f, 1f), speed)
+            speed = 0f
+            state.now = System.currentTimeMillis() / 1000.0
+            state.show(s, w)
+            if (scroll.value > collapse) scroll.scrollTo(collapse.roundToInt())
+            haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+            slide.snapTo(dir * wide * .42f)
+        } else state.show(s, w)
+        slide.animateTo(0f, spring(.85f, 210f))
+    }
+    val drag = rememberDraggableState { d -> scope.launch { slide.snapTo(slide.value + d * .8f) } }
+
     // Only the sky is in the backdrop, so the glass never blurs itself.
     Box(
         Modifier
             .fillMaxSize()
             .onGloballyPositioned {
-                state.size = androidx.compose.ui.geometry.Size(it.size.width.toFloat(), it.size.height.toFloat())
+                state.size = Size(it.size.width.toFloat(), it.size.height.toFloat())
                 state.density = dp
             }
             .layerBackdrop(backdrop),
     ) { SkyView(state, if (options.sharp) 1f else .45f) }
     Canvas(Modifier.fillMaxSize()) { state.tick; state.precip.drawFalling(state, this) }
 
+    val edge = remember { RuntimeShader(EDGE_AGSL) }
     Box(
         Modifier
             .fillMaxSize()
@@ -142,67 +244,104 @@ fun HomeScreen(stats: FrameStats) = BoxWithConstraints(Modifier.fillMaxSize().ba
                     }
                 }
             }
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                drawRect(
-                    Brush.verticalGradient(
-                        listOf(Color.Transparent, Color.Black), (top + 62.dp).toPx(), (top + 104.dp).toPx(),
-                    ),
-                    blendMode = BlendMode.DstIn,
-                )
+            .draggable(
+                drag, Orientation.Horizontal, enabled = store.spots.size > 1,
+                onDragStopped = { v ->
+                    val aim = slide.value + v * .12f
+                    val next = store.index + if (aim < 0) 1 else -1
+                    if (abs(aim) > wide * .26f && next in store.spots.indices && store.weather[store.spots[next].id] != null) {
+                        speed = v
+                        store.index = next
+                    } else slide.animateTo(0f, spring(.8f, 210f), v)
+                },
+            )
+            // Cards blur and fade as they pass under the header.
+            .graphicsLayer {
+                edge.setFloatUniform("a", (top + 58.dp).toPx())
+                edge.setFloatUniform("b", (top + 108.dp).toPx())
+                edge.setFloatUniform("r", 7.dp.toPx())
+                renderEffect = RenderEffect.createRuntimeShaderEffect(edge, "content").asComposeRenderEffect()
+                alpha = fade()
             }
             .verticalScroll(scroll, overscrollEffect = band),
         Alignment.TopCenter,
     ) {
         Column(
             Modifier.widthIn(max = 560.dp).padding(horizontal = 14.dp)
-                .offset { IntOffset(0, band.pull.roundToInt()) },
+                .offset { IntOffset(slide.value.roundToInt(), band.pull.roundToInt()) },
         ) {
             Spacer(Modifier.height(screen * .6f))
-            var row = 0
 
             @Composable
-            fun Glass(id: Int, content: @Composable () -> Unit) {
-                val n = row++
+            fun Glass(id: Int, row: Int, modifier: Modifier = Modifier.fillMaxWidth(), content: @Composable () -> Unit) {
+                // Cards rise into place one after the other.
+                val rise = remember { Animatable(160f + row * 45f) }
+                LaunchedEffect(state.spot.id) {
+                    if (rise.value == 0f) rise.snapTo(24f + row * 26f)
+                    rise.animateTo(0f, spring(.78f, 150f - row * 9f))
+                }
                 Box(
-                    Modifier
+                    modifier
                         .padding(bottom = 12.dp)
-                        // Cards spread apart a little while the list is pulled past its edge.
-                        .offset { IntOffset(0, (if (band.pull > 0) band.pull * .10f * n else band.pull * .10f * (2 - n)).roundToInt()) }
+                        // They also spread apart a little while the list is pulled past its edge.
+                        .offset { IntOffset(0, (rise.value * dp + if (band.pull > 0) band.pull * .10f * row else band.pull * .10f * (6 - row)).roundToInt()) }
                         .onGloballyPositioned {
                             val p = it.positionInRoot()
                             state.cards[id] = Rect(p.x, p.y, p.x + it.size.width, p.y + it.size.height)
                         }
-                        .fillMaxWidth()
                         .glass(backdrop, options.lens),
                 ) { content() }
             }
 
+            @Composable
+            fun Pair(id: Int, row: Int, left: @Composable () -> Unit, right: @Composable () -> Unit) =
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Glass(id, row, Modifier.weight(1f).height(184.dp), left)
+                    Glass(id + 1, row, Modifier.weight(1f).height(184.dp), right)
+                }
+
             val update = Updater.state
             if (update is UpdateState.Ready || update is UpdateState.Downloading || update is UpdateState.Installing ||
                 (update is UpdateState.Failed && update.release != null)
-            ) Glass(0) { UpdateCard(update) }
-            Glass(1) { HoursCard(state) }
-            Glass(2) { DaysCard(state.place.days) }
-            Glass(3) { WindCard(state) }
+            ) Glass(0, 0) { UpdateCard(update) }
+            Glass(1, 0) { HoursCard(state) }
+            Glass(2, 1) { DaysCard(state.weather) }
+            Glass(3, 2) { AirCard(state) }
+            Pair(4, 3, { WindCard(state) }, { SunCard(state) })
+            Pair(6, 4, { HumidityCard(state) }, { PressureCard(state) })
+            Pair(8, 5, { FeelsCard(state) }, { VisibilityCard(state) })
+            Glass(10, 6) { TipsCard(state) }
+            val age = ((state.now - state.weather.fetched / 1000) / 60).toInt().coerceAtLeast(0)
             Text(
-                "Test build with sample weather",
-                Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp, bottom = 24.dp + bottom),
-                color = Soft, fontSize = 13.sp,
+                store.problem ?: if (store.loading) "Updating" else "Open-Meteo, updated " + if (age < 1) "just now" else "$age min ago",
+                Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp, bottom = 24.dp + bottom),
+                color = Soft, fontSize = 13.sp, textAlign = TextAlign.Center,
             )
         }
     }
-    Canvas(Modifier.fillMaxSize()) { state.tick; state.precip.drawSettled(state, this) }
+    Canvas(Modifier.fillMaxSize().graphicsLayer { alpha = fade() }) { state.tick; state.precip.drawSettled(state, this) }
 
     Box(Modifier.align(Alignment.TopCenter).widthIn(max = 560.dp).fillMaxSize().padding(top = top)) {
-        Hero(state, ::progress, { scroll.value.toFloat() }, { band.pull.coerceAtLeast(0f) })
-        Column(Modifier.align(Alignment.TopEnd).padding(14.dp, 8.dp), horizontalAlignment = Alignment.End) {
-            Box(
-                Modifier.size(48.dp).glass(backdrop, options.lens, Capsule())
-                    .clickable(null, null, role = Role.Button) { panel = true },
+        Box(Modifier.graphicsLayer { translationX = slide.value * .9f; alpha = fade() }) {
+            Hero(state, ::progress, { scroll.value.toFloat() }, { band.pull.coerceAtLeast(0f) })
+        }
+        if (store.spots.size > 1) Row(
+            Modifier.padding(start = 22.dp).graphicsLayer { translationY = 50 * dp; alpha = 1 - smooth(0f, .4f, progress()) },
+            Arrangement.spacedBy(6.dp),
+        ) {
+            store.spots.indices.forEach { i ->
+                val w by animateDpAsState(if (i == store.index) 18.dp else 6.dp, spring(.55f, 500f), label = "dot")
+                Box(Modifier.size(w, 6.dp).background(Color.White.copy(if (i == store.index) 1f else .38f), Capsule()))
+            }
+        }
+        Row(Modifier.align(Alignment.TopEnd).padding(14.dp, 8.dp), Arrangement.spacedBy(8.dp)) {
+            for ((icon, label, open) in listOf(
+                Triple(Icons.MapPin, "Cities", openCities),
+                Triple(Icons.SlidersHorizontal, "Sky and settings") { panel = true },
+            )) Box(
+                Modifier.size(48.dp).glass(backdrop, options.lens, Capsule()).clickable(null, null, role = Role.Button, onClick = open),
                 Alignment.Center,
-            ) { Icon(Icons.SlidersHorizontal, "Change the sky and settings", Modifier.size(22.dp)) }
+            ) { Icon(icon, label, Modifier.size(22.dp)) }
         }
         if (options.stats) Text(
             stats.text,
@@ -215,19 +354,35 @@ fun HomeScreen(stats: FrameStats) = BoxWithConstraints(Modifier.fillMaxSize().ba
     if (panel) SkyPanel(state, options, { options = it }) { panel = false }
 }
 
+/** Fades out above b and blurs on the way, so cards melt under the header. */
+@Language("AGSL")
+private const val EDGE_AGSL = """
+uniform shader content;
+uniform float a, b, r;
+half4 main(float2 p) {
+    if (p.y >= b) return content.eval(p);
+    if (p.y <= a) return half4(0);
+    float k = 1 - smoothstep(a, b, p.y);
+    half4 c = half4(0);
+    for (int x = -2; x <= 2; x++) for (int y = -2; y <= 2; y++)
+        c += content.eval(p + float2(float(x), float(y)) * r * k * .5);
+    return c / 25 * half(1 - k);
+}
+"""
+
 /** Place, temperature and condition. They shrink into one line at the top while scrolling. */
 @Composable
 private fun Hero(state: SkyState, progress: () -> Float, scroll: () -> Float, pull: () -> Float) {
     val glow = TextStyle(shadow = Shadow(Color.Black.copy(.3f), blurRadius = 28f))
     val origin = TransformOrigin(0f, 0f)
     var width by remember { mutableStateOf(0) }
-    val temp = rememberTemperature(state)
+    val temp by remember(state) { derivedStateOf { degrees(state.weather.tempAt(state.time, state.now)) } }
     val dp = LocalDensity.current.density
 
     Text(
-        state.place.name,
+        state.spot.name,
         Modifier.padding(start = 22.dp).graphicsLayer { translationY = lerp(17f, 9f, progress()) * dp },
-        fontSize = 22.sp, fontWeight = FontWeight.SemiBold, style = glow,
+        fontSize = 22.sp, fontWeight = FontWeight.SemiBold, style = glow, maxLines = 1,
     )
     // Two weights of the same number cross-fade, so it stays readable when small.
     for (weight in listOf(FontWeight.Light, FontWeight.SemiBold)) {
@@ -248,7 +403,14 @@ private fun Hero(state: SkyState, progress: () -> Float, scroll: () -> Float, pu
                 .clearAndSetSemantics { if (big) contentDescription = temp },
         ) { RollingNumber(temp, weight) }
     }
-    val condition = if (state.sky == state.place.sky) state.place.condition else state.sky.label
+    val condition by remember(state) {
+        derivedStateOf {
+            state.trySky?.label ?: codeLabel(
+                if (state.ahead < .5f) state.weather.code else state.weather.hour(state.time).code,
+                Sun.height(state.spot, state.time) < 0,
+            )
+        }
+    }
     Text(
         condition,
         Modifier.padding(start = 22.dp).graphicsLayer {
@@ -261,9 +423,9 @@ private fun Hero(state: SkyState, progress: () -> Float, scroll: () -> Float, pu
         },
         fontSize = 20.sp, fontWeight = FontWeight.Medium, style = glow,
     )
-    val today = state.place.days.first()
+    val today = state.weather.days.first()
     Text(
-        "High ${live.forza.horizon.data.degrees(today.high)}   Low ${live.forza.horizon.data.degrees(today.low)}",
+        "High ${degrees(today.high)}   Low ${degrees(today.low)}",
         Modifier.padding(start = 22.dp).graphicsLayer {
             translationY = (266 + pull() / dp * .42f) * dp - scroll() * .5f
             alpha = 1 - smooth(0f, .45f, progress())

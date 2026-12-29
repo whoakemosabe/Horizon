@@ -37,6 +37,7 @@ import com.kyant.shapes.RoundedRectangle
 import kotlinx.coroutines.launch
 import live.forza.horizon.BuildConfig
 import live.forza.horizon.data.Sky
+import live.forza.horizon.data.Sun
 import live.forza.horizon.data.clock
 import live.forza.horizon.sky.SkyState
 import live.forza.horizon.update.UpdateState
@@ -57,31 +58,32 @@ fun SkyPanel(state: SkyState, options: Options, onOptions: (Options) -> Unit, on
         scrimColor = Color(0x5502040A),
     ) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 20.dp)) {
-            Heading("Change the sky")
-            val items = Sky.entries.map { it.label to it.icon(false) } + ("Reset" to Icons.ArrowCounterClockwise)
+            Heading("Try another sky")
+            val items = Sky.entries.map { it.label to it.icon(false) } + ("Real" to Icons.ArrowCounterClockwise)
             items.chunked(4).forEachIndexed { r, row ->
                 Row(Modifier.padding(bottom = 8.dp), Arrangement.spacedBy(8.dp)) {
                     row.forEachIndexed { c, (label, icon) ->
                         val sky = Sky.entries.getOrNull(r * 4 + c)
-                        Choice(label, icon, sky != null && sky == state.sky, Modifier.weight(1f)) {
-                            if (sky == null) {
-                                state.sky = state.place.sky; state.wind = state.place.wind; state.hourOverride = null
-                            } else {
-                                state.sky = sky
+                        Choice(label, icon, sky != null && sky == state.trySky, Modifier.weight(1f)) {
+                            if (sky == null) state.reset() else {
+                                state.trySky = sky
                                 // The aurora needs a dark sky.
-                                if (sky == Sky.Aurora && state.place.sunHeight(state.baseHour) > -.1f) state.hourOverride = 22f
+                                if (sky == Sky.Aurora && Sun.height(state.spot, state.base) > -.1f) state.tryHour = 23f
                             }
                         }
                     }
                 }
             }
-            Label("Time", clock(state.baseHour))
-            Slider(state.baseHour, { state.hourOverride = it }, valueRange = 0f..23.98f)
+            Label("Time", clock(state.base, state.weather.offset))
+            Slider(
+                Math.floorMod(state.base.toLong() + state.weather.offset, 86400L) / 3600f,
+                { state.tryHour = it }, valueRange = 0f..23.98f,
+            )
             Label("Wind", "${state.wind.roundToInt()} m/s")
-            Slider(state.wind, { state.wind = it }, valueRange = 0f..30f)
+            Slider(state.wind, { state.tryWind = it }, valueRange = 0f..30f)
 
             Spacer(Modifier.height(14.dp))
-            Heading("Speed test")
+            Heading("Display")
             Toggle("Show frame rate", options.stats) { onOptions(Options(options.lens, it, options.sharp)) }
             Toggle("Lens on the glass edges", options.lens) { onOptions(Options(it, options.stats, options.sharp)) }
             Toggle("Full resolution sky", options.sharp) { onOptions(Options(options.lens, options.stats, it)) }

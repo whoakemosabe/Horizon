@@ -16,7 +16,9 @@ import kotlin.math.sign
 
 /** Pulls past the edge with growing resistance, then springs back with the finger's speed. */
 @Stable
-class RubberBand(private val scope: CoroutineScope, private val reach: () -> Float) : OverscrollEffect {
+class RubberBand(
+    private val scope: CoroutineScope, private val reach: () -> Float, private val onRelease: (Float) -> Unit,
+) : OverscrollEffect {
     private val offset = Animatable(0f)
 
     /** Pixels past the edge: positive at the top, negative at the bottom. */
@@ -44,6 +46,7 @@ class RubberBand(private val scope: CoroutineScope, private val reach: () -> Flo
     }
 
     override suspend fun applyToFling(velocity: Velocity, performFling: suspend (Velocity) -> Velocity) {
+        onRelease(offset.value)
         val left = if (offset.value != 0f) velocity else velocity - performFling(velocity)
         offset.animateTo(0f, spring(dampingRatio = .82f, stiffness = 190f), initialVelocity = left.y * .5f)
     }

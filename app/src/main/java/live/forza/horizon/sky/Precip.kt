@@ -3,10 +3,12 @@ package live.forza.horizon.sky
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
@@ -30,6 +32,12 @@ class Precip {
     private var bolt: List<Pair<List<Offset>, Float>> = emptyList()
     private var boltLife = 0f
     private var speed = 0f
+
+    private var star: Offset? = null
+    private var starLife = 0f
+    private var starIn = 2f
+
+    fun clear() { piles.clear(); bits.clear() }
 
     fun bolt(size: Size, dp: Float) {
         val out = ArrayList<Pair<List<Offset>, Float>>()
@@ -65,6 +73,15 @@ class Precip {
         val w = s.size.width; val h = s.size.height; val dp = s.density
         if (w <= 0f) return
         boltLife = max(0f, boltLife - dt)
+        if (star != null) { starLife -= dt; if (starLife <= 0) star = null }
+        else if (s.height < -.12f && s.cloud < .4f) {
+            starIn -= dt
+            if (starIn < 0) {
+                starIn = 5 + r() * 8
+                starLife = .9f
+                star = Offset(w * (.35f + r() * .6f), h * (.05f + r() * .2f))
+            }
+        }
         val v = scrolled / dt
         val jerk = abs(v - speed)
         speed = v
@@ -96,7 +113,7 @@ class Precip {
                 if (near > 0) f.push += dx * .06f * near
             }
             f.push *= .95f
-            x += (s.windNow * (3 + f.z * 7) + sin(s.time * 1.3f + f.phase) * (8 + f.z * 16) + f.push * 3) * dp * dt
+            x += (s.windNow * (3 + f.z * 7) + sin(s.clock * 1.3f + f.phase) * (8 + f.z * 16) + f.push * 3) * dp * dt
             var y = y0 + (26 + f.z * 66) * dp * dt - scrolled * f.z * .35f
             if (f.z > .35f) landing(s, x, y0 - 3 * dp, y)?.let { (id, c) ->
                 val p = piles.getOrPut(id) { FloatArray(BINS) }
@@ -141,6 +158,16 @@ class Precip {
             val a = min(1f, boltLife * 4)
             drawLine(Color(0xFF9DB0FF), pts[i - 1], pts[i], bw * 5 * dp, StrokeCap.Round, alpha = a * .18f)
             drawLine(Color(0xFFE8ECFF), pts[i - 1], pts[i], bw * dp, StrokeCap.Round, alpha = a)
+        }
+        star?.let { from ->
+            val p = 1 - starLife / .9f
+            val e = 1 - (1 - p) * (1 - p) * (1 - p)
+            val head = from + Offset(-190 * e, 84 * e) * dp
+            val tail = head + Offset(88f, -39f) * dp * min(1f, p * 3)
+            drawLine(
+                Brush.linearGradient(listOf(Color.White, Color.Transparent), head, tail), head, tail,
+                1.8f * dp, StrokeCap.Round, alpha = sin(PI.toFloat() * p).coerceIn(0f, 1f),
+            )
         }
         if (s.rain > .02f) for (i in 0 until (drops.size * min(1f, s.rain / 1.3f)).toInt()) {
             val d = drops[i]

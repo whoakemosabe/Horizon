@@ -3,6 +3,7 @@ package live.forza.horizon.sky
 import android.graphics.RuntimeShader
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -10,7 +11,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import live.forza.horizon.data.Place
+import live.forza.horizon.data.Spot
+import live.forza.horizon.data.Sun
+import live.forza.horizon.data.Weather
 import live.forza.horizon.data.Sky
 import kotlin.math.exp
 import kotlin.math.min
@@ -32,17 +35,37 @@ class Spring(var x: Float = 0f, var v: Float = 0f) {
 
 /** Everything that moves in the sky. [step] runs once per frame; drawing reads [tick]. */
 @Stable
-class SkyState(val place: Place) {
-    var sky by mutableStateOf(place.sky)
-    var wind by mutableFloatStateOf(place.wind)
+class SkyState(spot: Spot, weather: Weather) {
+    var spot by mutableStateOf(spot)
+    var weather by mutableStateOf(weather)
 
-    /** Hour set in the sky panel, or null for the real one. */
-    var hourOverride by mutableStateOf<Float?>(null)
+    /** Set in the sky panel, to try other weather. Null shows the real thing. */
+    var trySky by mutableStateOf<Sky?>(null)
+    var tryWind by mutableStateOf<Float?>(null)
+    var tryHour by mutableStateOf<Float?>(null)
 
     /** Hours ahead while a finger drags the temperature curve. */
     var ahead by mutableFloatStateOf(0f)
-    val baseHour: Float get() = hourOverride ?: place.now
-    val hour: Float get() = baseHour + ahead
+
+    /** Now, in seconds; moves on once a minute. */
+    var now by mutableDoubleStateOf(System.currentTimeMillis() / 1000.0)
+    val base: Double get() = tryHour?.let { h ->
+        val midnight = Math.floorDiv(now.toLong() + weather.offset, 86400L) * 86400 - weather.offset
+        midnight + h * 3600.0
+    } ?: now
+    val time: Double get() = base + ahead * 3600.0
+    val wind: Float get() = tryWind ?: weather.wind
+
+    /** Real weather code for the hour on screen. */
+    val sky: Sky get() = trySky ?: Sky.of(if (ahead < .5f) weather.code else weather.hour(time).code)
+
+    fun reset() { trySky = null; tryWind = null; tryHour = null }
+
+    fun show(s: Spot, w: Weather) {
+        if (s.id != spot.id) { reset(); precip.clear() }
+        spot = s
+        weather = w
+    }
 
     var tick by mutableIntStateOf(0)
         private set
@@ -57,24 +80,28 @@ class SkyState(val place: Place) {
     internal var cloud = .4f; internal var rain = 0f; internal var snow = 0f; internal var fog = .4f
     internal var aurora = 0f; internal var storm = 0f
     internal var windNow = 3f
-    private var height = -.3f
+    var height = -.3f
+        private set
     private var sunX = 0f
     internal var flash = 0f
-    internal var time = 40f
+    internal var clock = 40f
     private var boltIn = 2.5f
-    val needle = Spring(place.windFrom)
+    val needle = Spring(weather.windFrom + 180)
+    val slosh = Spring()
     val precip = Precip()
     private var lastScroll = 0f
 
     fun step(dt: Float, scroll: Float) {
-        val k = 1 - exp(-dt * 1.7f)
-        cloud += (sky.cloud - cloud) * k; rain += (sky.rain - rain) * k; snow += (sky.snow - snow) * k
-        fog += (sky.fog - fog) * k; aurora += (sky.aurora - aurora) * k; storm += (sky.storm - storm) * k
+        val look = trySky?.look ?: weather.look(spot, time, now)
+        val dragging = ahead > .05f
+        val k = 1 - exp(-dt * if (dragging) 5f else 1.7f)
+        cloud += (look.cloud - cloud) * k; rain += (look.rain - rain) * k; snow += (look.snow - snow) * k
+        fog += (look.fog - fog) * k; aurora += (look.aurora - aurora) * k; storm += (look.storm - storm) * k
         windNow += (wind - windNow) * k
-        val follow = 1 - exp(-dt * if (ahead > .05f) 14f else 3.5f)
-        height += (place.sunHeight(hour) - height) * follow
-        sunX += (place.sunX(hour) - sunX) * follow
-        time += dt
+        val follow = 1 - exp(-dt * if (dragging) 14f else 3.5f)
+        height += (Sun.height(spot, time) - height) * follow
+        sunX += (Sun.x(spot, time) - sunX) * follow
+        clock += dt
 
         flash *= exp(-dt * 5.5f)
         if (storm > .6f) {
@@ -85,8 +112,9 @@ class SkyState(val place: Place) {
                 precip.bolt(size, density)
             }
         }
-        val gusts = (sin(time * 1.9f) * .5f + sin(time * 4.3f + 1) * .3f + sin(time * .7f) * .6f) * min(windNow, 20f) * 1.3f
-        needle.step(place.windFrom + 180 + gusts, 38f, 4.2f, dt)
+        val gusts = (sin(clock * 1.9f) * .5f + sin(clock * 4.3f + 1) * .3f + sin(clock * .7f) * .6f) * min(windNow, 20f) * 1.3f
+        needle.step(weather.windFrom + 180 + gusts, 38f, 4.2f, dt)
+        slosh.step(((scroll - lastScroll) / dt / density * .012f).coerceIn(-26f, 26f), 60f, 3.2f, dt)
         precip.step(this, dt, scroll - lastScroll)
         lastScroll = scroll
         tick++
@@ -96,14 +124,14 @@ class SkyState(val place: Place) {
         val day = smooth(-.10f, .22f, height)
         val d = (height - .02f) / .13f
         shader.setFloatUniform("R", w, h)
-        shader.setFloatUniform("T", time)
+        shader.setFloatUniform("T", clock)
         shader.setFloatUniform("E", height)
         shader.setFloatUniform("sx", sunX)
         shader.setFloatUniform("cl", cloud)
         shader.setFloatUniform("fo", fog)
         shader.setFloatUniform("au", aurora)
         shader.setFloatUniform("fl", flash)
-        shader.setFloatUniform("sn", (snow + aurora * .8f).coerceIn(0f, 1f))
+        shader.setFloatUniform("sn", (if (weather.temp < 1) .8f else 0f).coerceAtLeast(snow).coerceIn(0f, 1f))
         shader.setFloatUniform("par", if (size.height > 0) -lastScroll / size.height * .10f else 0f)
         shader.setFloatUniform("day", day)
         shader.setFloatUniform("dusk", exp(-d * d))
