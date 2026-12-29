@@ -24,12 +24,15 @@ import android.graphics.drawable.Icon
 import android.view.View
 import android.widget.RemoteViews
 import androidx.core.content.edit
+import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import live.forza.horizon.MainActivity
 import live.forza.horizon.R
+import live.forza.horizon.data.Prefs
 import live.forza.horizon.data.Sky
 import live.forza.horizon.data.Spot
 import live.forza.horizon.data.Store
@@ -37,8 +40,7 @@ import live.forza.horizon.data.Sun
 import live.forza.horizon.data.clock
 import live.forza.horizon.data.codeLabel
 import live.forza.horizon.data.degrees
-import kotlin.math.max
-import kotlin.math.roundToInt
+import live.forza.horizon.data.windText
 
 /** The weather notification that is always there. The status bar icon is the temperature itself. */
 object Notifier {
@@ -49,8 +51,9 @@ object Notifier {
     fun allowed(context: Context) =
         context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-    private fun wanted(store: Store) = store.prefs.getBoolean("notify", true)
-    fun active(store: Store) = wanted(store) && allowed(store.context)
+    /** The place chosen in Settings, else your location, else the first city. */
+    fun spot(store: Store): Spot? =
+        store.spots.firstOrNull { it.id == Prefs.place } ?: store.spots.firstOrNull { it.isHere } ?: store.spots.firstOrNull()
 
     /** True the first time only, so the app never nags. */
     fun askOnce(store: Store): Boolean {
@@ -59,19 +62,15 @@ object Notifier {
         return true
     }
 
-    fun enable(store: Store, on: Boolean) {
-        store.prefs.edit { putBoolean("notify", on) }
-        if (on) show(store) else {
-            store.context.getSystemService(NotificationManager::class.java).cancel(ID)
-            store.context.getSystemService(JobScheduler::class.java).cancel(JOB)
-        }
-    }
-
+    /** Brings the notification and the background updates in line with Settings. */
     fun show(store: Store) {
-        if (!active(store)) return
-        schedule(store.context)
-        // Your own location if there is one, else the first city.
-        val spot = store.spots.firstOrNull { it.isHere } ?: store.spots.firstOrNull() ?: return
+        val c = store.context
+        schedule(c, allowed(c) && (Prefs.status || Prefs.anyAlert))
+        if (!Prefs.status || !allowed(c)) {
+            c.getSystemService(NotificationManager::class.java).cancel(ID)
+            return
+        }
+        val spot = spot(store) ?: return
         val manager = store.context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, "Current weather", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) },
@@ -84,7 +83,7 @@ object Notifier {
         val w = store.weather[spot.id] ?: return null
         val now = System.currentTimeMillis() / 1000.0
         val title = "${degrees(w.temp)} ${codeLabel(w.code, Sun.height(spot, now) < 0)}"
-        val text = "Feels like ${degrees(w.feels)}, wind ${w.wind.roundToInt()} m/s"
+        val text = "Feels like ${degrees(w.feels)}, wind ${windText(w.wind)}"
         val warning = w.warning(now)
         val today = w.days.first()
 
@@ -149,13 +148,16 @@ object Notifier {
         Sky.Thunder -> R.drawable.n_cloud_lightning
     }
 
-    /** Android wakes the app about every 30 minutes when there is a network. No service runs in between. */
-    private fun schedule(c: Context) {
+    /** Android wakes the app now and then when there is a network. No service runs in between. */
+    private fun schedule(c: Context, on: Boolean) {
         val s = c.getSystemService(JobScheduler::class.java)
-        if (s.getPendingJob(JOB) != null) return
+        val old = s.getPendingJob(JOB)
+        val every = Prefs.minutes * 60_000L
+        if (!on) { if (old != null) s.cancel(JOB); return }
+        if (old?.intervalMillis == every) return
         s.schedule(
             JobInfo.Builder(JOB, ComponentName(c, RefreshJob::class.java))
-                .setPeriodic(30 * 60_000L)
+                .setPeriodic(every)
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setPersisted(true)
                 .build(),
@@ -168,7 +170,9 @@ class RefreshJob : JobService() {
 
     override fun onStartJob(params: JobParameters): Boolean {
         work = CoroutineScope(Dispatchers.Main).launch {
-            Store.get(this@RefreshJob).refresh(20, locate = false)
+            val store = Store.get(this@RefreshJob)
+            store.refresh(Prefs.minutes - 5, locate = false, only = Notifier.spot(store))
+            Alerts.check(store)
             jobFinished(params, false)
         }
         return true

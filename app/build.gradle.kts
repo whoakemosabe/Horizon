@@ -34,6 +34,8 @@ android {
         }
     }
 
+    sourceSets["main"].assets.directories += "../licenses"
+
     buildTypes {
         release {
             isMinifyEnabled = true

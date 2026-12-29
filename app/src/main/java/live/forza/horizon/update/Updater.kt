@@ -38,6 +38,10 @@ object Updater {
 
     var state by mutableStateOf<UpdateState>(UpdateState.Idle)
 
+    /** What the newest release says it changed. */
+    var latest by mutableStateOf<Release?>(null)
+        private set
+
     suspend fun check() {
         if (state is UpdateState.Downloading || state is UpdateState.Installing) return
         state = UpdateState.Checking
@@ -54,6 +58,7 @@ object Updater {
                     c.disconnect()
                 }
             }
+            latest = release
             if (release != null && isNewer(release.version, BuildConfig.VERSION_NAME)) UpdateState.Ready(release)
             else UpdateState.UpToDate
         } catch (e: CancellationException) {

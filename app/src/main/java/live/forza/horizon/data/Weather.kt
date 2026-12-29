@@ -107,7 +107,7 @@ class Weather(
         val next = hours.filter { it.time > now - 3600 && it.time < now + 12 * 3600 }
         fun at(h: Hour) = if (h.time <= now) "now" else "from " + clock(h.time.toDouble(), offset)
         next.firstOrNull { Sky.of(it.code) == Sky.Thunder }?.let { return "Thunder ${at(it)}" }
-        next.firstOrNull { it.gust >= 18 }?.let { h -> return "Strong wind ${at(h)}, gusts to ${next.maxOf { it.gust }.roundToInt()} m/s" }
+        next.firstOrNull { it.gust >= Prefs.windLimit }?.let { h -> return "Strong wind ${at(h)}, gusts to ${windText(next.maxOf { it.gust })}" }
         next.firstOrNull { it.temp < 1 }?.let { return "Ice is possible ${at(it)}" }
         return null
     }
@@ -142,7 +142,7 @@ class Weather(
     }
 
     /** How strong the aurora can look here, from NOAA's Kp index and the magnetic latitude. */
-    private fun aurora(spot: Spot): Float {
+    fun aurora(spot: Spot): Float {
         val r = PI / 180
         val m = asin(sin(spot.lat * r) * sin(80.7 * r) + cos(spot.lat * r) * cos(80.7 * r) * cos((spot.lon + 72.7) * r)) / r
         val edge = 66.5 - 2 * kp
@@ -219,17 +219,6 @@ object Sun {
     }
 
     fun x(spot: Spot, time: Double): Float = (.09 + (at(spot, time).second / 1.6).coerceIn(-1.4, 1.4) * .11).toFloat()
-}
-
-fun degrees(t: Float): String {
-    val r = t.roundToInt()
-    return (if (r < 0) "\u2212" else "") + abs(r) + "°"
-}
-
-/** Local clock time at the place. */
-fun clock(time: Double, offset: Int): String {
-    val m = Math.floorMod(((time + offset) / 60).roundToInt(), 1440)
-    return "%02d:%02d".format(m / 60, m % 60)
 }
 
 private val compass = listOf("north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest")

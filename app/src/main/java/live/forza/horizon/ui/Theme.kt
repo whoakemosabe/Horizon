@@ -7,6 +7,9 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -15,6 +18,7 @@ import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import live.forza.horizon.R
+import live.forza.horizon.data.Prefs
 
 @OptIn(ExperimentalTextApi::class)
 private fun hanken(weight: Int) =
@@ -30,7 +34,12 @@ fun HorizonTheme(content: @Composable () -> Unit) {
         CompositionLocalProvider(
             LocalContentColor provides Color.White,
             LocalTextStyle provides TextStyle(color = Color.White, fontFamily = Hanken, fontSize = 16.sp),
+            LocalHapticFeedback provides if (Prefs.vibrate) LocalHapticFeedback.current else NoHaptics,
             content = content,
         )
     }
+}
+
+private object NoHaptics : HapticFeedback {
+    override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) = Unit
 }

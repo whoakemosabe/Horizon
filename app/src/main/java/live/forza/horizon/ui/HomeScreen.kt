@@ -43,13 +43,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -89,11 +92,13 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import live.forza.horizon.data.Card
+import live.forza.horizon.data.Prefs
 import live.forza.horizon.data.Store
-import live.forza.horizon.notify.Notifier
 import live.forza.horizon.data.Sun
 import live.forza.horizon.data.codeLabel
 import live.forza.horizon.data.degrees
+import live.forza.horizon.notify.Notifier
 import live.forza.horizon.sky.SkyState
 import live.forza.horizon.sky.SkyView
 import live.forza.horizon.sky.smooth
@@ -101,13 +106,13 @@ import live.forza.horizon.update.UpdateState
 import live.forza.horizon.update.Updater
 import org.intellij.lang.annotations.Language
 
-
 /** Asks for the location once, keeps the weather fresh, and shows a first screen until there is some. */
 @Composable
-fun HomeScreen(stats: FrameStats) {
+fun HomeScreen() {
     val store = Store.get(LocalContext.current)
     val scope = rememberCoroutineScope()
     var cities by remember { mutableStateOf(false) }
+    var settings by rememberSaveable { mutableStateOf(false) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) scope.launch { store.refresh(15) }
     }
@@ -129,7 +134,7 @@ fun HomeScreen(stats: FrameStats) {
     val state = remember { mutableStateOf<SkyState?>(null) }
     if (spot != null && weather != null) {
         val s = state.value ?: SkyState(spot, weather).also { state.value = it }
-        WeatherScreen(s, store, stats) { cities = true }
+        WeatherScreen(s, store, { cities = true }) { settings = true }
     } else Column(
         Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF0B1A3C), Color(0xFF2B4C77)))).padding(28.dp),
         Arrangement.Center, Alignment.CenterHorizontally,
@@ -150,10 +155,11 @@ fun HomeScreen(stats: FrameStats) {
         }
     }
     if (cities) CitiesPanel(store, scope, { store.index = it }) { cities = false }
+    SettingsScreen(settings, store) { settings = false }
 }
 
 @Composable
-private fun WeatherScreen(state: SkyState, store: Store, stats: FrameStats, openCities: () -> Unit) =
+private fun WeatherScreen(state: SkyState, store: Store, openCities: () -> Unit, openSettings: () -> Unit) =
     BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF0A1428))) {
     val dp = LocalDensity.current.density
     val screen = maxHeight
@@ -173,22 +179,22 @@ private fun WeatherScreen(state: SkyState, store: Store, stats: FrameStats, open
         }
     }
     val backdrop = rememberLayerBackdrop()
-    var options by remember { mutableStateOf(Options(lens = true, stats = false, sharp = false)) }
-    var panel by remember { mutableStateOf(false) }
+    val calm = Prefs.calm
 
     val collapse = 190 * dp
     fun progress() = smooth(0f, collapse, scroll.value.toFloat())
 
-    LaunchedEffect(state) {
+    LaunchedEffect(state, calm) {
         var last = 0L
         var clock = 0f
         while (true) withFrameNanos { now ->
             if (last == 0L) last = now
             val dt = (now - last) / 1e9f
             // The sky moves at up to 60 frames a second; scrolling runs at the screen's own rate.
-            if (dt > .0135f) {
+            // With reduced motion it drops to 10, unless something is changing.
+            if (dt > if (calm && state.moving <= 0) .1f else .0135f) {
                 last = now
-                state.step(dt.coerceAtMost(.04f), scroll.value - band.pull)
+                state.step(dt.coerceAtMost(if (calm) .12f else .04f), scroll.value - band.pull, calm)
                 clock += dt
                 if (clock > 30) { clock = 0f; state.now = System.currentTimeMillis() / 1000.0 }
             }
@@ -235,8 +241,8 @@ private fun WeatherScreen(state: SkyState, store: Store, stats: FrameStats, open
                 state.density = dp
             }
             .layerBackdrop(backdrop),
-    ) { SkyView(state, if (options.sharp) 1f else .45f) }
-    Canvas(Modifier.fillMaxSize()) { state.tick; state.precip.drawFalling(state, this) }
+    ) { SkyView(state, .45f) }
+    if (!calm) Canvas(Modifier.fillMaxSize()) { state.tick; state.precip.drawFalling(state, this) }
 
     val edge = remember { RuntimeShader(EDGE_AGSL) }
     Box(
@@ -277,46 +283,43 @@ private fun WeatherScreen(state: SkyState, store: Store, stats: FrameStats, open
                 .offset { IntOffset(slide.value.roundToInt(), band.pull.roundToInt()) },
         ) {
             Spacer(Modifier.height(top + 342.dp))
+            val rows = cardRows(Prefs.order.filter { it !in Prefs.hidden })
 
             @Composable
             fun Glass(id: Int, row: Int, modifier: Modifier = Modifier.fillMaxWidth(), content: @Composable () -> Unit) {
                 // Cards rise into place one after the other.
-                val rise = remember { Animatable(160f + row * 45f) }
+                val rise = remember { Animatable(if (calm) 0f else 160f + row.coerceAtMost(6) * 45f) }
+                DisposableEffect(id) { onDispose { state.cards.remove(id) } }
                 LaunchedEffect(state.spot.id) {
+                    if (calm) return@LaunchedEffect
                     if (rise.value == 0f) rise.snapTo(24f + row * 26f)
-                    rise.animateTo(0f, spring(.78f, 150f - row * 9f))
+                    rise.animateTo(0f, spring(.78f, (150f - row * 9f).coerceAtLeast(80f)))
                 }
                 Box(
                     modifier
                         .padding(bottom = 12.dp)
                         // They also spread apart a little while the list is pulled past its edge.
-                        .offset { IntOffset(0, (rise.value * dp + if (band.pull > 0) band.pull * .10f * row else band.pull * .10f * (6 - row)).roundToInt()) }
+                        .offset { IntOffset(0, (rise.value * dp + if (band.pull > 0) band.pull * .10f * row else band.pull * .10f * (rows.size - row).coerceAtLeast(0)).roundToInt()) }
                         .onGloballyPositioned {
                             val p = it.positionInRoot()
                             state.cards[id] = Rect(p.x, p.y, p.x + it.size.width, p.y + it.size.height)
                         }
-                        .glass(backdrop, options.lens),
+                        .glass(backdrop, lens = true),
                 ) { content() }
             }
-
-            @Composable
-            fun Pair(id: Int, row: Int, left: @Composable () -> Unit, right: @Composable () -> Unit) =
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Glass(id, row, Modifier.weight(1f).height(184.dp), left)
-                    Glass(id + 1, row, Modifier.weight(1f).height(184.dp), right)
-                }
 
             val update = Updater.state
             if (update is UpdateState.Ready || update is UpdateState.Downloading || update is UpdateState.Installing ||
                 (update is UpdateState.Failed && update.release != null)
             ) Glass(0, 0) { UpdateCard(update) }
-            Glass(1, 0) { HoursCard(state) }
-            Glass(2, 1) { DaysCard(state.weather) }
-            Glass(3, 2) { AirCard(state) }
-            Pair(4, 3, { WindCard(state) }, { SunCard(state) })
-            Pair(6, 4, { HumidityCard(state) }, { PressureCard(state) })
-            Pair(8, 5, { FeelsCard(state) }, { VisibilityCard(state) })
-            Glass(10, 6) { TipsCard(state) }
+            rows.forEachIndexed { row, cards ->
+                key(cards.joinToString()) {
+                    if (!cards[0].small) Glass(1 + cards[0].ordinal, row) { CardContent(cards[0], state) }
+                    else Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        for (c in cards) Glass(1 + c.ordinal, row, Modifier.weight(1f).height(184.dp)) { CardContent(c, state) }
+                    }
+                }
+            }
             val age = ((state.now - state.weather.fetched / 1000) / 60).toInt().coerceAtLeast(0)
             Text(
                 store.problem ?: if (store.loading) "Updating" else "Open-Meteo, updated " + if (age < 1) "just now" else "$age min ago",
@@ -325,7 +328,7 @@ private fun WeatherScreen(state: SkyState, store: Store, stats: FrameStats, open
             )
         }
     }
-    Canvas(Modifier.fillMaxSize().graphicsLayer { alpha = fade() }) { state.tick; state.precip.drawSettled(state, this) }
+    if (!calm) Canvas(Modifier.fillMaxSize().graphicsLayer { alpha = fade() }) { state.tick; state.precip.drawSettled(state, this) }
 
     Box(Modifier.align(Alignment.TopCenter).widthIn(max = 560.dp).fillMaxSize().padding(top = top)) {
         Box(Modifier.graphicsLayer { translationX = slide.value * .9f; alpha = fade() }) {
@@ -343,21 +346,37 @@ private fun WeatherScreen(state: SkyState, store: Store, stats: FrameStats, open
         Row(Modifier.align(Alignment.TopEnd).padding(14.dp, 8.dp), Arrangement.spacedBy(8.dp)) {
             for ((icon, label, open) in listOf(
                 Triple(Icons.MapPin, "Cities", openCities),
-                Triple(Icons.SlidersHorizontal, "Sky and settings") { panel = true },
+                Triple(Icons.GearSix, "Settings", openSettings),
             )) Box(
-                Modifier.size(48.dp).glass(backdrop, options.lens, Capsule()).clickable(null, null, role = Role.Button, onClick = open),
+                Modifier.size(48.dp).glass(backdrop, lens = true, Capsule()).clickable(null, null, role = Role.Button, onClick = open),
                 Alignment.Center,
             ) { Icon(icon, label, Modifier.size(22.dp)) }
         }
-        if (options.stats) Text(
-            stats.text,
-            Modifier.align(Alignment.BottomCenter).padding(bottom = bottom + 8.dp)
-                .background(Color.Black.copy(.55f), Capsule()).padding(14.dp, 6.dp),
-            fontSize = 13.sp,
-        )
     }
+}
 
-    if (panel) SkyPanel(state, store, options, { options = it }) { panel = false }
+/** Small cards that follow each other share a row. */
+private fun cardRows(cards: List<Card>): List<List<Card>> = buildList {
+    var i = 0
+    while (i < cards.size) {
+        val two = cards[i].small && cards.getOrNull(i + 1)?.small == true
+        add(cards.subList(i, i + if (two) 2 else 1))
+        i += if (two) 2 else 1
+    }
+}
+
+@Composable
+private fun CardContent(card: Card, state: SkyState) = when (card) {
+    Card.Hours -> HoursCard(state)
+    Card.Days -> DaysCard(state.weather)
+    Card.Air -> AirCard(state)
+    Card.Wind -> WindCard(state)
+    Card.Sun -> SunCard(state)
+    Card.Humidity -> HumidityCard(state)
+    Card.Pressure -> PressureCard(state)
+    Card.Feels -> FeelsCard(state)
+    Card.Visibility -> VisibilityCard(state)
+    Card.Tips -> TipsCard(state)
 }
 
 /** Fades out above b and blurs on the way, so cards melt under the header. */
@@ -411,7 +430,7 @@ private fun Hero(state: SkyState, progress: () -> Float, scroll: () -> Float, pu
     }
     val condition by remember(state) {
         derivedStateOf {
-            state.trySky?.label ?: codeLabel(
+            codeLabel(
                 if (state.ahead < .5f) state.weather.code else state.weather.hour(state.time).code,
                 Sun.height(state.spot, state.time) < 0,
             )
@@ -448,7 +467,7 @@ private fun Hero(state: SkyState, progress: () -> Float, scroll: () -> Float, pu
 private fun RollingNumber(text: String, weight: FontWeight) = Row {
     text.forEachIndexed { i, ch ->
         // Keyed from the right, so the ones column stays the ones column when a digit is added.
-        androidx.compose.runtime.key(text.length - i) {
+        key(text.length - i) {
             AnimatedContent(
                 ch,
                 transitionSpec = {

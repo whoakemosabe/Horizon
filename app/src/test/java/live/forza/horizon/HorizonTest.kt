@@ -1,6 +1,13 @@
 package live.forza.horizon
 
+import live.forza.horizon.data.Prefs
 import live.forza.horizon.data.Sky
+import live.forza.horizon.data.TempUnit
+import live.forza.horizon.data.WindUnit
+import live.forza.horizon.data.hourLabel
+import live.forza.horizon.data.windText
+import live.forza.horizon.notify.Alerts
+import live.forza.horizon.notify.Kind
 import live.forza.horizon.data.Spot
 import live.forza.horizon.data.Sun
 import live.forza.horizon.data.Weather
@@ -76,5 +83,25 @@ class HorizonTest {
             "assets":[{"name":"notes.txt","browser_download_url":"x"},{"name":"horizon.apk","size":5,"browser_download_url":"https://a/b.apk"}]}""",
         )!!
         assertEquals("0.1.7", r.version); assertEquals(listOf("One", "Two"), r.notes)
+    }
+
+    @Test fun `units change every number`() {
+        try {
+            Prefs.temp = TempUnit.F; Prefs.wind = WindUnit.Kmh; Prefs.clock24 = false
+            assertEquals("34°", degrees(1f)); assertEquals("36 km/h", windText(10f))
+            assertEquals("11:30 PM", clock(midnight - 1800.0, 0)); assertEquals("12 AM", hourLabel(0)); assertEquals("12 PM", hourLabel(12))
+        } finally {
+            Prefs.temp = TempUnit.C; Prefs.wind = WindUnit.Ms; Prefs.clock24 = true
+        }
+    }
+
+    @Test fun `alerts come before the change and stay silent in quiet hours`() {
+        val w = Weather.parse(forecast(), null, 0f, 0)
+        val evening = midnight + 21 * 3600.0
+        // Gusts of 21 m/s at 23:00. Snow starts at 01:00, more than two hours away.
+        assertEquals(listOf(Kind.Wind), Alerts.due(w, home, evening).map { it.kind })
+        assertEquals(listOf(Kind.Rain), Alerts.due(w, home, midnight + 23.5 * 3600).map { it.kind })
+        assertEquals(emptyList<Kind>(), Alerts.due(w, home, midnight + 24.5 * 3600).map { it.kind })
+        assertTrue(Prefs.isQuiet(6)); assertFalse(Prefs.isQuiet(7)); assertFalse(Prefs.isQuiet(23))
     }
 }

@@ -37,7 +37,7 @@ class Precip {
     private var starLife = 0f
     private var starIn = 2f
 
-    fun clear() { piles.clear(); bits.clear() }
+    fun clear() { piles.clear(); bits.clear(); star = null; boltLife = 0f }
 
     fun bolt(size: Size, dp: Float) {
         val out = ArrayList<Pair<List<Offset>, Float>>()

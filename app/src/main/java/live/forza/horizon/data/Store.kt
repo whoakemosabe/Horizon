@@ -50,6 +50,7 @@ class Store private constructor(val context: Context) {
     val spot get() = spots.getOrNull(index.coerceIn(0, (spots.size - 1).coerceAtLeast(0)))
 
     init {
+        Prefs.load(prefs)
         runCatching {
             val a = JSONArray(prefs.getString("spots", "[]"))
             for (i in 0 until a.length()) spots += Spot.of(a.getJSONObject(i))
@@ -65,7 +66,7 @@ class Store private constructor(val context: Context) {
     val canLocate get() = context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
     /** Finds the phone, then gets the weather for every place that is older than [olderThan] minutes. */
-    suspend fun refresh(olderThan: Int, locate: Boolean = true) {
+    suspend fun refresh(olderThan: Int, locate: Boolean = true, only: Spot? = null) {
         if (loading) return
         loading = true
         problem = null
@@ -73,7 +74,7 @@ class Store private constructor(val context: Context) {
             if (locate && canLocate) locate()
             val now = System.currentTimeMillis()
             coroutineScope {
-                for (s in spots.toList()) {
+                for (s in only?.let(::listOf) ?: spots.toList()) {
                     val old = weather[s.id]
                     if (old == null || now - old.fetched > olderThan * 60_000L) launch { load(s) }
                 }

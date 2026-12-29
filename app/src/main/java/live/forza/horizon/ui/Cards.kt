@@ -69,18 +69,27 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kyant.shapes.RoundedRectangle
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlinx.coroutines.launch
 import live.forza.horizon.data.Day
+import live.forza.horizon.data.Prefs
 import live.forza.horizon.data.Sky
 import live.forza.horizon.data.Sun
 import live.forza.horizon.data.Weather
 import live.forza.horizon.data.clock
 import live.forza.horizon.data.compassName
 import live.forza.horizon.data.degrees
+import live.forza.horizon.data.distanceNumber
+import live.forza.horizon.data.hourLabel
+import live.forza.horizon.data.hourOf
+import live.forza.horizon.data.pressureNumber
+import live.forza.horizon.data.rainText
+import live.forza.horizon.data.shown
+import live.forza.horizon.data.windNumber
+import live.forza.horizon.data.windText
 import live.forza.horizon.sky.SkyState
-import kotlin.math.abs
-import kotlin.math.roundToInt
-import kotlin.math.sin
 
 @Composable
 fun CardTitle(icon: ImageVector, text: String, trailing: @Composable () -> Unit = {}) {
@@ -113,9 +122,9 @@ fun HoursCard(state: SkyState) {
     val measurer = rememberTextMeasurer()
     val steps = (0..24 step 4).toList()
     val icons = steps.map {
-        val t = state.base + it * 3600
+        val t = state.now + it * 3600
         val code = if (it == 0) w.code else w.hour(t).code
-        rememberVectorPainter((state.trySky ?: Sky.of(code)).icon(Sun.height(state.spot, t) < 0, code == 3))
+        rememberVectorPainter(Sky.of(code).icon(Sun.height(state.spot, t) < 0, code == 3))
     }
     val bold = TextStyle(color = Color.White, fontFamily = Hanken, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     val plain = TextStyle(color = Soft, fontFamily = Hanken, fontSize = 13.sp)
@@ -151,7 +160,7 @@ fun HoursCard(state: SkyState) {
                     }
                 },
         ) {
-            val base = state.base
+            val base = state.now
             fun temp(u: Float) = w.tempAt(base + u * 3600, state.now)
             val temps = FloatArray(97) { temp(it / 4f) }
             val lo = temps.min(); val hi = temps.max()
@@ -169,7 +178,7 @@ fun HoursCard(state: SkyState) {
                 translate(x(u) - s / 2, 0f) { with(icons[i]) { draw(Size(s, s)) } }
                 val t = measurer.measure(degrees(temp(u)), bold)
                 drawText(t, topLeft = Offset(x(u) - t.size.width / 2, y(u) - 10.dp.toPx() - t.size.height))
-                val l = measurer.measure(if (h == 0) "Now" else clock(base + u * 3600, w.offset).take(2), plain)
+                val l = measurer.measure(if (h == 0) "Now" else hourLabel(hourOf(base + u * 3600, w.offset)), plain)
                 drawText(l, topLeft = Offset(x(u) - l.size.width / 2, 120.dp.toPx()))
             }
             val u = state.ahead
@@ -254,8 +263,8 @@ private fun DaysBars(days: List<Day>) {
                     Text(degrees(d.high), Modifier.width(38.dp), textAlign = TextAlign.End, fontWeight = FontWeight.Medium)
                 }
                 if (open == i) Row(Modifier.padding(bottom = 14.dp)) {
-                    Detail("Wind", "${d.wind.roundToInt()} m/s", Modifier.weight(1f))
-                    Detail("Rain or snow", "%.1f mm".format(d.mm), Modifier.weight(1f))
+                    Detail("Wind", windText(d.wind), Modifier.weight(1f))
+                    Detail("Rain or snow", rainText(d.mm), Modifier.weight(1f))
                     val m = ((d.sunset - d.sunrise) / 60).toInt().coerceAtLeast(0)
                     Detail("Daylight", "${m / 60} h ${m % 60} min", Modifier.weight(1f))
                 }
@@ -356,8 +365,8 @@ fun WindCard(state: SkyState) = Box(Modifier.fillMaxSize()) {
     val w = state.weather
     Column(Pad) {
         CardTitle(Icons.Wind, "Wind")
-        Big("${state.wind.roundToInt()}", "m/s")
-        Small("Gusts ${(if (state.tryWind == null) w.gust else state.wind * 1.6f).roundToInt()}\nFrom ${compassName(w.windFrom)}")
+        Big(windNumber(w.wind), Prefs.wind.label)
+        Small("Gusts ${windNumber(w.gust)}\nFrom ${compassName(w.windFrom)}")
     }
     Canvas(Modifier.align(Alignment.BottomEnd).padding(12.dp).size(82.dp)) {
         state.tick
@@ -463,7 +472,7 @@ fun PressureCard(state: SkyState) = Box(Modifier.fillMaxSize()) {
     val fill by animateFloatAsState(((w.pressure - 950) / 100).coerceIn(.02f, 1f), spring(.6f, 60f), label = "pressure")
     Column(Pad) {
         CardTitle(Icons.Gauge, "Pressure")
-        Big("${w.pressure.roundToInt()}", "hPa")
+        Big(pressureNumber(w.pressure), Prefs.pressure.label)
         Small(if (change > 1) "Rising" else if (change < -1) "Falling" else "Steady")
     }
     Canvas(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp).size(104.dp, 52.dp)) {
@@ -478,7 +487,7 @@ fun PressureCard(state: SkyState) = Box(Modifier.fillMaxSize()) {
 @Composable
 fun FeelsCard(state: SkyState) = Box(Modifier.fillMaxSize()) {
     val w = state.weather
-    val gap = w.feels.roundToInt() - w.temp.roundToInt()
+    val gap = shown(w.feels) - shown(w.temp)
     fun at(t: Float) = ((t + 25) / 65).coerceIn(.04f, .96f)
     val feels by animateFloatAsState(at(w.feels), spring(.5f, 90f), label = "feels")
     Column(Pad) {
@@ -524,7 +533,7 @@ fun VisibilityCard(state: SkyState) = Box(Modifier.fillMaxSize()) {
     }
     Column(Pad) {
         CardTitle(Icons.Eye, "Visibility")
-        Big(if (km < 10) "%.1f".format(km) else "${km.roundToInt()}", "km")
+        Big(distanceNumber(km), Prefs.distance.label)
         Small(if (km < 1) "Very poor" else if (km < 5) "Poor" else if (km < 15) "Moderate" else "Very good")
     }
 }
@@ -535,11 +544,10 @@ private fun tips(state: SkyState): List<Triple<ImageVector, String, String>> {
     val feels = degrees(w.feels)
     val soon = (0..5).map { w.hour(state.now + it * 3600) }
     val skies = soon.map { Sky.of(it.code) }
-    val gust = w.gust.roundToInt()
     return buildList {
         if (Sky.Thunder in skies) add(Triple(Icons.Lightning, "Stay indoors", "Thunder in the next hours"))
-        if (gust >= 18) add(Triple(Icons.CarProfile, "Hold your car door", "Gusts reach $gust m/s"))
-        if (soon.minOf { it.km } < 1) add(Triple(Icons.Eye, "Drive slowly", "Visibility drops below 1 km"))
+        if (w.gust >= 18) add(Triple(Icons.CarProfile, "Hold your car door", "Gusts reach ${windText(w.gust)}"))
+        if (soon.minOf { it.km } < 1) add(Triple(Icons.Eye, "Drive slowly", "Visibility will be very poor"))
         if (Sky.Snow in skies) add(Triple(Icons.Snowflake, "Clear the car early", "Snow in the next hours"))
         else if (soon.minOf { it.temp } < 1.5f) add(Triple(Icons.Snowflake, "Watch for ice", "The temperature is near or below zero"))
         if (Sky.Rain in skies) {
@@ -555,7 +563,7 @@ private fun tips(state: SkyState): List<Triple<ImageVector, String, String>> {
         }
         add(Triple(Icons.TShirt, wear, "It feels like $feels"))
         val calm = w.wind < 8
-        add(Triple(Icons.Wind, if (calm) "Good time for a walk" else "Expect strong wind", "Wind is ${w.wind.roundToInt()} m/s"))
+        add(Triple(Icons.Wind, if (calm) "Good time for a walk" else "Expect strong wind", "Wind is ${windText(w.wind)}"))
     }.take(3)
 }
 
