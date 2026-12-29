@@ -1,0 +1,53 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'licenses/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEYSTORE_FILE: ${{ github.workspace }}/../horizon.p12
+      GH_TOKEN: ${{ github.token }}
+      VERSION: 0.1.${{ github.run_number }}
+    steps:
+      - name: Signing key
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::Add the KEYSTORE_B64 and KEYSTORE_PASSWORD secrets, then run this again."
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > "$KEYSTORE_FILE"
+
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # tags and commits for the release notes
+          filter: blob:none
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Build
+        run: ./gradlew assembleRelease
+
+      - name: Release
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk horizon.apk
+          bash .github/scripts/whats-new.sh > notes.md
+          gh release create "v$VERSION" horizon.apk --title "Horizon $VERSION" --notes-file notes.md --target "$GITHUB_SHA"
