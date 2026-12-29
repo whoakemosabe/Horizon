@@ -1,0 +1,80 @@
+package live.forza.horizon
+
+import live.forza.horizon.data.Sky
+import live.forza.horizon.data.Spot
+import live.forza.horizon.data.Sun
+import live.forza.horizon.data.Weather
+import live.forza.horizon.data.clock
+import live.forza.horizon.data.compassName
+import live.forza.horizon.data.degrees
+import live.forza.horizon.update.Updater
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HorizonTest {
+    private val home = Spot("here", "Reykjavík", 64.15, -21.94)
+    private val midnight = 1798502400L // 29 December 2026, 00:00 UTC
+
+    /** Same shape as a real answer from Open-Meteo. */
+    private fun forecast(offset: Int = 0): String {
+        val h = 0 until 48
+        fun all(v: (Int) -> Any) = h.joinToString(",", "[", "]") { v(it).toString() }
+        return """{"utc_offset_seconds":$offset,"current":{"time":${midnight + 75600},"temperature_2m":1.0,"relative_humidity_2m":78,
+            "apparent_temperature":-5.6,"precipitation":0.0,"weather_code":3,"cloud_cover":99,"pressure_msl":990.3,
+            "wind_speed_10m":8.0,"wind_direction_10m":14,"wind_gusts_10m":12.4},
+            "hourly":{"time":${all { midnight - offset + it * 3600 }},"temperature_2m":${all { it / 10.0 }},"weather_code":${all { if (it > 24) 73 else 3 }},
+            "cloud_cover":${all { 90 }},"precipitation":${all { 0.2 }},"uv_index":${all { 0.1 }},"visibility":${all { if (it == 3) "null" else 50000 }},
+            "wind_gusts_10m":${all { if (it == 23) 21 else 5 }},"dew_point_2m":${all { -2 }},"pressure_msl":${all { 990 + it }}},
+            "daily":{"time":[${midnight - offset},${midnight - offset + 86400}],"weather_code":[51,3],"temperature_2m_max":[2.7,2.3],"temperature_2m_min":[-3.4,1.3],
+            "sunrise":[1798543278,1798629638],"sunset":[1798558976,1798645473],"wind_speed_10m_max":[8.2,14.5],"precipitation_sum":[0.1,0.0]}}"""
+    }
+
+    @Test fun `forecast is read`() {
+        val w = Weather.parse(forecast(), """{"current":{"european_aqi":27}}""", 2f, 0)
+        assertEquals(27, w.aqi)
+        assertEquals(48, w.hours.size)
+        assertEquals(20f, w.hours[3].km)
+        assertEquals(listOf("Today", "Wed"), w.days.map { it.name })
+        assertEquals("11:21", clock(w.days[0].sunrise.toDouble(), 0))
+        val now = midnight + 75600.0
+        assertEquals(1.0f, w.tempAt(now, now), .01f)
+        assertEquals(3.0f, w.tempAt(now + 9 * 3600, now), .01f)
+        assertTrue(w.look(home, now + 6 * 3600, now).snow > .4f)
+        assertEquals(0f, w.look(home, now, now).snow)
+        assertNull(Weather.parse(forecast(), null, 0f, 0).aqi)
+        assertEquals("Strong wind from 23:00, gusts to 21 m/s", w.warning(now))
+    }
+
+    @Test fun `days keep their names in other time zones`() {
+        for (offset in listOf(-10 * 3600, 9 * 3600)) assertEquals("Wed", Weather.parse(forecast(offset), null, 0f, 0).days[1].name)
+    }
+
+    @Test fun `sun matches the real sunrise and sunset`() {
+        // Height is almost 0 at both, and highest between them.
+        assertEquals(0f, Sun.height(home, 1798543278.0), .02f)
+        assertEquals(0f, Sun.height(home, 1798558976.0), .02f)
+        assertTrue(Sun.height(home, midnight + 13.5 * 3600) > .05f)
+        assertTrue(Sun.height(home, midnight + 1.5 * 3600) < -.4f)
+    }
+
+    @Test fun `codes and labels`() {
+        assertEquals(Sky.Snow, Sky.of(86)); assertEquals(Sky.Rain, Sky.of(61)); assertEquals(Sky.Thunder, Sky.of(95))
+        assertEquals("\u22121°", degrees(-1.2f)); assertEquals("0°", degrees(-.4f))
+        assertEquals("north", compassName(350f)); assertEquals("23:30", clock(midnight - 1800.0, 0))
+    }
+
+    @Test fun `newer versions compare by number, not text`() {
+        assertTrue(Updater.isNewer("0.1.10", "0.1.9")); assertFalse(Updater.isNewer("0.1.9", "0.1.9")); assertFalse(Updater.isNewer("0.1.8", "0.1.9"))
+    }
+
+    @Test fun `release json gives version, apk and notes`() {
+        val r = Updater.parse(
+            """{"tag_name":"v0.1.7","body":"## What's new\r\n\r\n- One\r\n- Two\r\n\r\nTap\n- not a note",
+            "assets":[{"name":"notes.txt","browser_download_url":"x"},{"name":"horizon.apk","size":5,"browser_download_url":"https://a/b.apk"}]}""",
+        )!!
+        assertEquals("0.1.7", r.version); assertEquals(listOf("One", "Two"), r.notes)
+    }
+}

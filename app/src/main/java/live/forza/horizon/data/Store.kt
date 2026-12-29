@@ -1,0 +1,225 @@
+package live.forza.horizon.data
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.location.Address
+import android.location.Geocoder
+import android.location.Location
+import android.location.LocationManager
+import android.os.CancellationSignal
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.edit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import live.forza.horizon.BuildConfig
+import live.forza.horizon.notify.Notifier
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.Locale
+import kotlin.coroutines.resume
+
+/** The saved places and their weather. Kept on the phone, so the app opens with the last forecast. */
+class Store private constructor(val context: Context) {
+    val prefs = context.getSharedPreferences("horizon", Context.MODE_PRIVATE)
+    private val files = File(context.filesDir, "weather").apply { mkdirs() }
+
+    val spots = mutableStateListOf<Spot>()
+    val weather = mutableStateMapOf<String, Weather>()
+    var index by mutableIntStateOf(0)
+    var loading by mutableStateOf(false)
+        private set
+    var problem by mutableStateOf<String?>(null)
+
+    val spot get() = spots.getOrNull(index.coerceIn(0, (spots.size - 1).coerceAtLeast(0)))
+
+    init {
+        runCatching {
+            val a = JSONArray(prefs.getString("spots", "[]"))
+            for (i in 0 until a.length()) spots += Spot.of(a.getJSONObject(i))
+        }
+        for (s in spots) runCatching {
+            val o = JSONObject(File(files, s.id).readText())
+            weather[s.id] = Weather.parse(o.getString("f"), o.optString("a").ifEmpty { null }, o.optDouble("k", 0.0).toFloat(), o.getLong("t"))
+        }
+    }
+
+    private fun save() = prefs.edit { putString("spots", JSONArray(spots.map { it.json() }).toString()) }
+
+    val canLocate get() = context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    /** Finds the phone, then gets the weather for every place that is older than [olderThan] minutes. */
+    suspend fun refresh(olderThan: Int, locate: Boolean = true) {
+        if (loading) return
+        loading = true
+        problem = null
+        try {
+            if (locate && canLocate) locate()
+            val now = System.currentTimeMillis()
+            coroutineScope {
+                for (s in spots.toList()) {
+                    val old = weather[s.id]
+                    if (old == null || now - old.fetched > olderThan * 60_000L) launch { load(s) }
+                }
+            }
+        } finally {
+            loading = false
+            Notifier.show(this)
+        }
+    }
+
+    private suspend fun load(s: Spot) {
+        try {
+            val w = withContext(Dispatchers.IO) {
+                coroutineScope {
+                    val at = "latitude=${s.lat}&longitude=${s.lon}&timezone=auto"
+                    val f = async { get("$FORECAST&$at") }
+                    val a = async { runCatching { get("https://air-quality-api.open-meteo.com/v1/air-quality?current=european_aqi&$at") }.getOrNull() }
+                    val k = async { runCatching { kp(get("https://services.swpc.noaa.gov/json/planetary_k_index_1m.json")) }.getOrDefault(0f) }
+                    val t = System.currentTimeMillis()
+                    val out = Weather.parse(f.await(), a.await(), k.await(), t)
+                    File(files, s.id).writeText(
+                        JSONObject().put("f", f.await()).put("a", a.await() ?: "").put("k", k.await().toDouble()).put("t", t).toString(),
+                    )
+                    out
+                }
+            }
+            weather[s.id] = w
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            problem = if (weather[s.id] == null) "Could not get the weather. Check your connection." else "Could not update. This is the last forecast."
+        }
+    }
+
+    private fun kp(json: String): Float {
+        val a = JSONArray(json)
+        return a.getJSONObject(a.length() - 1).let { it.optDouble("estimated_kp", it.optDouble("kp_index", 0.0)) }.toFloat()
+    }
+
+    private suspend fun locate() {
+        val l = position()
+        if (l == null) {
+            if (spots.none { it.isHere }) problem = "Could not find your location. Turn on location, or add a city."
+            return
+        }
+        val old = spots.firstOrNull { it.isHere }
+        val moved = old == null || FloatArray(1).also { Location.distanceBetween(old.lat, old.lon, l.latitude, l.longitude, it) }[0] > 2000
+        if (!moved && old?.name != "My location") return
+        val here = Spot(Spot.HERE, placeName(l) ?: "My location", l.latitude, l.longitude)
+        if (old == null) spots.add(0, here) else spots[spots.indexOf(old)] = here
+        if (moved) weather[Spot.HERE]?.let { File(files, Spot.HERE).delete() }
+        if (moved && old != null) weather.remove(Spot.HERE)
+        save()
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun position(): Location? {
+        val m = context.getSystemService(LocationManager::class.java)
+        val providers = m.getProviders(true)
+        val best = providers.mapNotNull { runCatching { m.getLastKnownLocation(it) }.getOrNull() }.maxByOrNull { it.time }
+        if (best != null && System.currentTimeMillis() - best.time < 15 * 60_000) return best
+        val p = listOf(LocationManager.FUSED_PROVIDER, LocationManager.NETWORK_PROVIDER).firstOrNull { it in providers } ?: return best
+        return withTimeoutOrNull(12_000) {
+            suspendCancellableCoroutine<Location?> { c ->
+                val stop = CancellationSignal()
+                c.invokeOnCancellation { stop.cancel() }
+                runCatching { m.getCurrentLocation(p, stop, context.mainExecutor) { if (c.isActive) c.resume(it) } }
+                    .onFailure { if (c.isActive) c.resume(null) }
+            }
+        } ?: best
+    }
+
+    private suspend fun placeName(l: Location): String? = withTimeoutOrNull(5_000) {
+        suspendCancellableCoroutine { c ->
+            runCatching {
+                Geocoder(context, Locale.getDefault()).getFromLocation(
+                    l.latitude, l.longitude, 1,
+                    object : Geocoder.GeocodeListener {
+                        override fun onGeocode(found: MutableList<Address>) {
+                            val a = found.firstOrNull()
+                            if (c.isActive) c.resume(a?.locality ?: a?.subAdminArea ?: a?.adminArea)
+                        }
+
+                        override fun onError(message: String?) {
+                            if (c.isActive) c.resume(null)
+                        }
+                    },
+                )
+            }.onFailure { if (c.isActive) c.resume(null) }
+        }
+    }
+
+    suspend fun search(text: String): List<Spot> = withContext(Dispatchers.IO) {
+        val o = JSONObject(get("https://geocoding-api.open-meteo.com/v1/search?count=8&language=en&name=" + URLEncoder.encode(text, "UTF-8")))
+        val a = o.optJSONArray("results") ?: return@withContext emptyList()
+        (0 until a.length()).map(a::getJSONObject).map {
+            Spot(
+                it.getLong("id").toString(), it.getString("name"), it.getDouble("latitude"), it.getDouble("longitude"),
+                listOf(it.optString("admin1"), it.optString("country")).filter(String::isNotEmpty).distinct().joinToString(", "),
+            )
+        }
+    }
+
+    suspend fun add(s: Spot) {
+        val at = spots.indexOfFirst { it.id == s.id }
+        if (at >= 0) { index = at; return }
+        spots += s
+        save()
+        load(s)
+        index = spots.indexOf(s).coerceAtLeast(0)
+    }
+
+    fun remove(s: Spot) {
+        val at = spots.indexOf(s)
+        spots.remove(s)
+        if (index >= at && index > 0) index--
+        save()
+    }
+
+    fun restore(s: Spot, at: Int) {
+        spots.add(at.coerceIn(0, spots.size), s)
+        if (index >= at && spots.size > 1) index++
+        save()
+    }
+
+    private fun get(url: String): String {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 10_000
+        c.readTimeout = 15_000
+        c.setRequestProperty("User-Agent", "Horizon/${BuildConfig.VERSION_NAME}")
+        try {
+            if (c.responseCode != 200) throw IOException("HTTP ${c.responseCode}")
+            return c.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    companion object {
+        private const val FORECAST = "https://api.open-meteo.com/v1/forecast?wind_speed_unit=ms&timeformat=unixtime&forecast_days=7" +
+            "&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m" +
+            "&hourly=temperature_2m,weather_code,cloud_cover,precipitation,uv_index,visibility,dew_point_2m,pressure_msl,wind_gusts_10m" +
+            "&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,wind_speed_10m_max,precipitation_sum"
+
+        @SuppressLint("StaticFieldLeak") // holds the application context only
+        private var one: Store? = null
+        fun get(context: Context): Store = one ?: Store(context.applicationContext).also { one = it }
+    }
+}

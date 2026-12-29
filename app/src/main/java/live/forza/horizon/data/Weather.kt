@@ -1,0 +1,236 @@
+package live.forza.horizon.data
+
+import androidx.compose.ui.graphics.vector.ImageVector
+import live.forza.horizon.ui.Icons
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.asin
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sign
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** What the sky shader draws. All values are 0..1, except rain and snow, which go to 1.3. */
+data class Look(
+    val cloud: Float = .3f, val rain: Float = 0f, val snow: Float = 0f,
+    val fog: Float = 0f, val aurora: Float = 0f, val storm: Float = 0f,
+)
+
+enum class Sky(val label: String, val look: Look) {
+    Clear("Clear", Look(.12f)),
+    Cloudy("Cloudy", Look(.62f, fog = .05f)),
+    Rain("Rain", Look(.86f, rain = 1f, fog = .22f)),
+    Snow("Snow", Look(.60f, snow = 1f, fog = .12f)),
+    Fog("Fog", Look(.60f, fog = 1f)),
+    Thunder("Thunder", Look(.95f, rain = 1.3f, fog = .2f, storm = 1f)),
+    Aurora("Aurora", Look(.10f, aurora = 1f));
+
+    fun icon(night: Boolean, overcast: Boolean = false): ImageVector = when (this) {
+        Clear -> if (night) Icons.MoonStars else Icons.Sun
+        Aurora -> Icons.MoonStars
+        Cloudy -> if (overcast) Icons.Cloud else if (night) Icons.CloudMoon else Icons.CloudSun
+        Rain -> Icons.CloudRain
+        Snow -> Icons.CloudSnow
+        Fog -> Icons.CloudFog
+        Thunder -> Icons.CloudLightning
+    }
+
+    companion object {
+        /** WMO weather codes, as Open-Meteo sends them. */
+        fun of(code: Int): Sky = when (code) {
+            0, 1 -> Clear
+            2, 3 -> Cloudy
+            45, 48 -> Fog
+            in 71..77, 85, 86 -> Snow
+            in 51..67, in 80..82 -> Rain
+            in 95..99 -> Thunder
+            else -> Cloudy
+        }
+    }
+}
+
+fun codeLabel(code: Int, night: Boolean): String = when (code) {
+    0 -> if (night) "Clear" else "Sunny"
+    1 -> if (night) "Mostly clear" else "Mostly sunny"
+    2 -> "Partly cloudy"
+    3 -> "Overcast"
+    45 -> "Fog"
+    48 -> "Freezing fog"
+    51, 53, 55 -> "Drizzle"
+    56, 57 -> "Freezing drizzle"
+    61 -> "Light rain"
+    63 -> "Rain"
+    65 -> "Heavy rain"
+    66, 67 -> "Freezing rain"
+    71 -> "Light snow"
+    73 -> "Snow"
+    75 -> "Heavy snow"
+    77 -> "Snow grains"
+    80, 81 -> "Rain showers"
+    82 -> "Heavy showers"
+    85, 86 -> "Snow showers"
+    95 -> "Thunderstorm"
+    96, 99 -> "Thunderstorm with hail"
+    else -> "Cloudy"
+}
+
+/** A saved place. The first one, "here", follows the phone. */
+data class Spot(val id: String, val name: String, val lat: Double, val lon: Double, val region: String = "") {
+    val isHere get() = id == HERE
+
+    fun json(): JSONObject = JSONObject().put("id", id).put("name", name).put("lat", lat).put("lon", lon).put("region", region)
+
+    companion object {
+        const val HERE = "here"
+        fun of(o: JSONObject) = Spot(o.getString("id"), o.getString("name"), o.getDouble("lat"), o.getDouble("lon"), o.optString("region"))
+    }
+}
+
+class Hour(val time: Long, val temp: Float, val code: Int, val cloud: Float, val mm: Float, val uv: Float, val km: Float, val dew: Float, val hPa: Float, val gust: Float)
+class Day(val name: String, val code: Int, val low: Float, val high: Float, val wind: Float, val mm: Float, val sunrise: Long, val sunset: Long) {
+    val sky get() = Sky.of(code)
+}
+
+class Weather(
+    val offset: Int, val temp: Float, val feels: Float, val code: Int, val cloud: Float, val mm: Float,
+    val humidity: Int, val pressure: Float, val wind: Float, val gust: Float, val windFrom: Float,
+    val hours: List<Hour>, val days: List<Day>, val aqi: Int?, val kp: Float, val fetched: Long,
+) {
+    fun hour(time: Double): Hour = hours[((time - hours[0].time) / 3600).roundToInt().coerceIn(0, hours.lastIndex)]
+
+    /** The most important thing to know about the next 12 hours, or null. */
+    fun warning(now: Double): String? {
+        val next = hours.filter { it.time > now - 3600 && it.time < now + 12 * 3600 }
+        fun at(h: Hour) = if (h.time <= now) "now" else "from " + clock(h.time.toDouble(), offset)
+        next.firstOrNull { Sky.of(it.code) == Sky.Thunder }?.let { return "Thunder ${at(it)}" }
+        next.firstOrNull { it.gust >= 18 }?.let { h -> return "Strong wind ${at(h)}, gusts to ${next.maxOf { it.gust }.roundToInt()} m/s" }
+        next.firstOrNull { it.temp < 1 }?.let { return "Ice is possible ${at(it)}" }
+        return null
+    }
+
+    /** Hourly forecast, bent so that the curve starts at the temperature measured now. */
+    fun tempAt(time: Double, now: Double): Float {
+        val x = ((time - hours[0].time) / 3600).coerceIn(0.0, hours.lastIndex.toDouble())
+        val i = x.toInt().coerceAtMost(hours.lastIndex - 1)
+        val t = (x - i).toFloat()
+        val base = hours[i].temp + (hours[i + 1].temp - hours[i].temp) * t
+        val lead = (1 - abs(time - now) / 5400).coerceIn(0.0, 1.0).toFloat()
+        val n = ((now - hours[0].time) / 3600).coerceIn(0.0, hours.lastIndex.toDouble())
+        val j = n.toInt().coerceAtMost(hours.lastIndex - 1)
+        val atNow = hours[j].temp + (hours[j + 1].temp - hours[j].temp) * (n - j).toFloat()
+        return base + (temp - atNow) * lead
+    }
+
+    fun look(spot: Spot, time: Double, now: Double): Look {
+        val h = hour(time)
+        val live = abs(time - now) < 1800
+        val c = if (live) code else h.code
+        val cover = (if (live) cloud else h.cloud) / 100
+        val amount = if (live) mm * 4 else h.mm // the live value is a 15 minute sum
+        val fall = (.45f + amount * .4f).coerceAtMost(1.2f)
+        return when (Sky.of(c)) {
+            Sky.Clear, Sky.Cloudy, Sky.Aurora -> Look(.08f + .80f * cover, aurora = aurora(spot) * (1 - cover).coerceIn(0f, 1f), fog = .06f * cover)
+            Sky.Rain -> Look(.6f + .3f * cover, rain = fall, fog = .2f)
+            Sky.Snow -> Look(.5f + .2f * cover, snow = fall.coerceAtMost(1f), fog = .12f)
+            Sky.Fog -> Look(.6f, fog = 1f)
+            Sky.Thunder -> Sky.Thunder.look
+        }
+    }
+
+    /** How strong the aurora can look here, from NOAA's Kp index and the magnetic latitude. */
+    private fun aurora(spot: Spot): Float {
+        val r = PI / 180
+        val m = asin(sin(spot.lat * r) * sin(80.7 * r) + cos(spot.lat * r) * cos(80.7 * r) * cos((spot.lon + 72.7) * r)) / r
+        val edge = 66.5 - 2 * kp
+        val near = ((abs(m) - edge + 4) / 5).coerceIn(0.0, 1.0)
+        return (near * (.25 + .75 * (kp / 6).coerceIn(0f, 1f))).toFloat()
+    }
+
+    companion object {
+        fun parse(forecast: String, air: String?, kp: Float, fetched: Long): Weather {
+            val o = JSONObject(forecast)
+            val c = o.getJSONObject("current")
+            val h = o.getJSONObject("hourly")
+            val d = o.getJSONObject("daily")
+            val offset = o.getInt("utc_offset_seconds")
+            fun JSONArray.f(i: Int, or: Float = 0f) = if (isNull(i)) or else getDouble(i).toFloat()
+            fun JSONObject.f(k: String, or: Float = 0f) = if (isNull(k)) or else getDouble(k).toFloat()
+            val ht = h.getJSONArray("time")
+            fun hv(k: String) = h.getJSONArray(k)
+            val temps = hv("temperature_2m"); val codes = hv("weather_code"); val clouds = hv("cloud_cover")
+            val mms = hv("precipitation"); val uvs = hv("uv_index"); val vis = hv("visibility")
+            val gusts = h.optJSONArray("wind_gusts_10m")
+            val dews = hv("dew_point_2m"); val hpas = hv("pressure_msl")
+            // The last days can miss values, so the list stops at the first gap.
+            val hours = (0 until ht.length()).takeWhile { !temps.isNull(it) }.map {
+                Hour(
+                    ht.getLong(it), temps.f(it), codes.optInt(it, 3), clouds.f(it), mms.f(it), uvs.f(it),
+                    vis.f(it, 20000f) / 1000, dews.f(it), hpas.f(it, 1013f), gusts?.f(it) ?: 0f,
+                )
+            }
+            val dt = d.getJSONArray("time")
+            fun dv(k: String) = d.getJSONArray(k)
+            val hi = dv("temperature_2m_max"); val lo = dv("temperature_2m_min")
+            val days = (0 until dt.length()).takeWhile { !hi.isNull(it) && !lo.isNull(it) }.map {
+                val weekday = Math.floorMod(Math.floorDiv(dt.getLong(it) + offset + 3600, 86400L) + 4, 7L).toInt()
+                Day(
+                    if (it == 0) "Today" else listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")[weekday],
+                    dv("weather_code").optInt(it, 3), lo.f(it), hi.f(it), dv("wind_speed_10m_max").f(it),
+                    dv("precipitation_sum").f(it), dv("sunrise").optLong(it), dv("sunset").optLong(it),
+                )
+            }
+            require(hours.size > 25 && days.isNotEmpty())
+            val aqi = air?.let { runCatching { JSONObject(it).getJSONObject("current").getInt("european_aqi") }.getOrNull() }
+            return Weather(
+                offset, c.f("temperature_2m"), c.f("apparent_temperature"), c.optInt("weather_code", 3), c.f("cloud_cover"),
+                c.f("precipitation"), c.f("relative_humidity_2m").roundToInt(), c.f("pressure_msl", 1013f),
+                c.f("wind_speed_10m"), c.f("wind_gusts_10m"), c.f("wind_direction_10m"), hours, days, aqi, kp, fetched,
+            )
+        }
+    }
+}
+
+/** Where the sun really is. */
+object Sun {
+    /** Sine of the sun's height, and the hour angle in radians (0 at noon, negative before). */
+    private fun at(spot: Spot, time: Double): Pair<Double, Double> {
+        val r = PI / 180
+        val n = time / 86400 + 2440587.5 - 2451545.0
+        val g = (357.529 + .98560028 * n) * r
+        val l = (280.459 + .98564736 * n + 1.915 * sin(g) + .020 * sin(2 * g)) * r
+        val e = 23.439 * r
+        val dec = asin(sin(e) * sin(l))
+        val ra = kotlin.math.atan2(cos(e) * sin(l), cos(l))
+        val sidereal = (18.697374558 + 24.06570982441908 * n) * 15 * r + spot.lon * r
+        var ha = (sidereal - ra) % (2 * PI)
+        if (ha > PI) ha -= 2 * PI
+        if (ha < -PI) ha += 2 * PI
+        return (sin(spot.lat * r) * sin(dec) + cos(spot.lat * r) * cos(dec) * cos(ha)) to ha
+    }
+
+    /** For the shader: 0 at the horizon. Low sun is lifted a little so a winter noon is still day. */
+    fun height(spot: Spot, time: Double): Float {
+        val s = at(spot, time).first + .0145
+        return (sign(s) * sqrt(abs(s)).pow(1.6) * .85).toFloat().coerceIn(-.5f, .75f)
+    }
+
+    fun x(spot: Spot, time: Double): Float = (.09 + (at(spot, time).second / 1.6).coerceIn(-1.4, 1.4) * .11).toFloat()
+}
+
+fun degrees(t: Float): String {
+    val r = t.roundToInt()
+    return (if (r < 0) "\u2212" else "") + abs(r) + "°"
+}
+
+/** Local clock time at the place. */
+fun clock(time: Double, offset: Int): String {
+    val m = Math.floorMod(((time + offset) / 60).roundToInt(), 1440)
+    return "%02d:%02d".format(m / 60, m % 60)
+}
+
+private val compass = listOf("north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest")
+fun compassName(deg: Float): String = compass[(deg / 45).roundToInt().mod(8)]
