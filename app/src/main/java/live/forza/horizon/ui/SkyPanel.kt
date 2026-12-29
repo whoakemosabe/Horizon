@@ -1,5 +1,16 @@
 package live.forza.horizon.ui
 
+import android.Manifest
+import android.content.Intent
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import live.forza.horizon.data.Store
+import live.forza.horizon.notify.Notifier
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -48,7 +59,7 @@ class Options(val lens: Boolean, val stats: Boolean, val sharp: Boolean)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SkyPanel(state: SkyState, options: Options, onOptions: (Options) -> Unit, onClose: () -> Unit) {
+fun SkyPanel(state: SkyState, store: Store, options: Options, onOptions: (Options) -> Unit, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     ModalBottomSheet(
         onDismissRequest = onClose,
@@ -83,7 +94,19 @@ fun SkyPanel(state: SkyState, options: Options, onOptions: (Options) -> Unit, on
             Slider(state.wind, { state.tryWind = it }, valueRange = 0f..30f)
 
             Spacer(Modifier.height(14.dp))
-            Heading("Display")
+            Heading("Settings")
+            val context = LocalContext.current
+            var on by remember { mutableStateOf(Notifier.active(store)) }
+            val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+                if (ok) Notifier.show(store) else context.startActivity(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+                )
+                on = ok
+            }
+            Toggle("Weather in the status bar", on) { want ->
+                Notifier.enable(store, want)
+                if (want && !Notifier.allowed(context)) ask.launch(Manifest.permission.POST_NOTIFICATIONS) else on = want
+            }
             Toggle("Show frame rate", options.stats) { onOptions(Options(options.lens, it, options.sharp)) }
             Toggle("Lens on the glass edges", options.lens) { onOptions(Options(it, options.stats, options.sharp)) }
             Toggle("Full resolution sky", options.sharp) { onOptions(Options(options.lens, options.stats, it)) }

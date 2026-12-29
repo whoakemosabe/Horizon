@@ -90,6 +90,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import live.forza.horizon.data.Store
+import live.forza.horizon.notify.Notifier
 import live.forza.horizon.data.Sun
 import live.forza.horizon.data.codeLabel
 import live.forza.horizon.data.degrees
@@ -117,6 +118,11 @@ fun HomeScreen(stats: FrameStats) {
         onPauseOrDispose { job.cancel() }
     }
     LaunchedEffect(Unit) { if (!store.canLocate && store.spots.isEmpty()) ask.launch(Manifest.permission.ACCESS_COARSE_LOCATION) }
+
+    val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { Notifier.show(store) }
+    LaunchedEffect(store.weather.isNotEmpty()) {
+        if (store.weather.isNotEmpty() && Notifier.askOnce(store)) notify.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
 
     val spot = store.spot
     val weather = spot?.let { store.weather[it.id] }
@@ -270,7 +276,7 @@ private fun WeatherScreen(state: SkyState, store: Store, stats: FrameStats, open
             Modifier.widthIn(max = 560.dp).padding(horizontal = 14.dp)
                 .offset { IntOffset(slide.value.roundToInt(), band.pull.roundToInt()) },
         ) {
-            Spacer(Modifier.height(screen * .6f))
+            Spacer(Modifier.height(top + 342.dp))
 
             @Composable
             fun Glass(id: Int, row: Int, modifier: Modifier = Modifier.fillMaxWidth(), content: @Composable () -> Unit) {
@@ -351,7 +357,7 @@ private fun WeatherScreen(state: SkyState, store: Store, stats: FrameStats, open
         )
     }
 
-    if (panel) SkyPanel(state, options, { options = it }) { panel = false }
+    if (panel) SkyPanel(state, store, options, { options = it }) { panel = false }
 }
 
 /** Fades out above b and blurs on the way, so cards melt under the header. */
@@ -424,10 +430,13 @@ private fun Hero(state: SkyState, progress: () -> Float, scroll: () -> Float, pu
         fontSize = 20.sp, fontWeight = FontWeight.Medium, style = glow,
     )
     val today = state.weather.days.first()
-    Text(
+    for ((i, line) in listOf(
+        "Feels like ${degrees(state.weather.feels)}",
         "High ${degrees(today.high)}   Low ${degrees(today.low)}",
+    ).withIndex()) Text(
+        line,
         Modifier.padding(start = 22.dp).graphicsLayer {
-            translationY = (266 + pull() / dp * .42f) * dp - scroll() * .5f
+            translationY = (265 + i * 25 + pull() / dp * (.40f + i * .04f)) * dp - scroll() * .5f
             alpha = 1 - smooth(0f, .45f, progress())
         },
         color = Soft, style = glow,

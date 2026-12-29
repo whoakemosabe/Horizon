@@ -90,7 +90,7 @@ data class Spot(val id: String, val name: String, val lat: Double, val lon: Doub
     }
 }
 
-class Hour(val time: Long, val temp: Float, val code: Int, val cloud: Float, val mm: Float, val uv: Float, val km: Float, val dew: Float, val hPa: Float)
+class Hour(val time: Long, val temp: Float, val code: Int, val cloud: Float, val mm: Float, val uv: Float, val km: Float, val dew: Float, val hPa: Float, val gust: Float)
 class Day(val name: String, val code: Int, val low: Float, val high: Float, val wind: Float, val mm: Float, val sunrise: Long, val sunset: Long) {
     val sky get() = Sky.of(code)
 }
@@ -101,6 +101,16 @@ class Weather(
     val hours: List<Hour>, val days: List<Day>, val aqi: Int?, val kp: Float, val fetched: Long,
 ) {
     fun hour(time: Double): Hour = hours[((time - hours[0].time) / 3600).roundToInt().coerceIn(0, hours.lastIndex)]
+
+    /** The most important thing to know about the next 12 hours, or null. */
+    fun warning(now: Double): String? {
+        val next = hours.filter { it.time > now - 3600 && it.time < now + 12 * 3600 }
+        fun at(h: Hour) = if (h.time <= now) "now" else "from " + clock(h.time.toDouble(), offset)
+        next.firstOrNull { Sky.of(it.code) == Sky.Thunder }?.let { return "Thunder ${at(it)}" }
+        next.firstOrNull { it.gust >= 18 }?.let { h -> return "Strong wind ${at(h)}, gusts to ${next.maxOf { it.gust }.roundToInt()} m/s" }
+        next.firstOrNull { it.temp < 1 }?.let { return "Ice is possible ${at(it)}" }
+        return null
+    }
 
     /** Hourly forecast, bent so that the curve starts at the temperature measured now. */
     fun tempAt(time: Double, now: Double): Float {
@@ -153,12 +163,13 @@ class Weather(
             fun hv(k: String) = h.getJSONArray(k)
             val temps = hv("temperature_2m"); val codes = hv("weather_code"); val clouds = hv("cloud_cover")
             val mms = hv("precipitation"); val uvs = hv("uv_index"); val vis = hv("visibility")
+            val gusts = h.optJSONArray("wind_gusts_10m")
             val dews = hv("dew_point_2m"); val hpas = hv("pressure_msl")
             // The last days can miss values, so the list stops at the first gap.
             val hours = (0 until ht.length()).takeWhile { !temps.isNull(it) }.map {
                 Hour(
                     ht.getLong(it), temps.f(it), codes.optInt(it, 3), clouds.f(it), mms.f(it), uvs.f(it),
-                    vis.f(it, 20000f) / 1000, dews.f(it), hpas.f(it, 1013f),
+                    vis.f(it, 20000f) / 1000, dews.f(it), hpas.f(it, 1013f), gusts?.f(it) ?: 0f,
                 )
             }
             val dt = d.getJSONArray("time")

@@ -15,7 +15,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HorizonTest {
-    private val home = Spot("here", "Njarðvík", 63.98, -22.53)
+    private val home = Spot("here", "Reykjavík", 64.15, -21.94)
     private val midnight = 1798502400L // 29 December 2026, 00:00 UTC
 
     /** Same shape as a real answer from Open-Meteo. */
@@ -27,7 +27,7 @@ class HorizonTest {
             "wind_speed_10m":8.0,"wind_direction_10m":14,"wind_gusts_10m":12.4},
             "hourly":{"time":${all { midnight - offset + it * 3600 }},"temperature_2m":${all { it / 10.0 }},"weather_code":${all { if (it > 24) 73 else 3 }},
             "cloud_cover":${all { 90 }},"precipitation":${all { 0.2 }},"uv_index":${all { 0.1 }},"visibility":${all { if (it == 3) "null" else 50000 }},
-            "dew_point_2m":${all { -2 }},"pressure_msl":${all { 990 + it }}},
+            "wind_gusts_10m":${all { if (it == 23) 21 else 5 }},"dew_point_2m":${all { -2 }},"pressure_msl":${all { 990 + it }}},
             "daily":{"time":[${midnight - offset},${midnight - offset + 86400}],"weather_code":[51,3],"temperature_2m_max":[2.7,2.3],"temperature_2m_min":[-3.4,1.3],
             "sunrise":[1798543278,1798629638],"sunset":[1798558976,1798645473],"wind_speed_10m_max":[8.2,14.5],"precipitation_sum":[0.1,0.0]}}"""
     }
@@ -45,6 +45,7 @@ class HorizonTest {
         assertTrue(w.look(home, now + 6 * 3600, now).snow > .4f)
         assertEquals(0f, w.look(home, now, now).snow)
         assertNull(Weather.parse(forecast(), null, 0f, 0).aqi)
+        assertEquals("Strong wind from 23:00, gusts to 21 m/s", w.warning(now))
     }
 
     @Test fun `days keep their names in other time zones`() {

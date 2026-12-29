@@ -24,6 +24,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import live.forza.horizon.BuildConfig
+import live.forza.horizon.notify.Notifier
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -35,8 +36,8 @@ import java.util.Locale
 import kotlin.coroutines.resume
 
 /** The saved places and their weather. Kept on the phone, so the app opens with the last forecast. */
-class Store private constructor(private val context: Context) {
-    private val prefs = context.getSharedPreferences("horizon", Context.MODE_PRIVATE)
+class Store private constructor(val context: Context) {
+    val prefs = context.getSharedPreferences("horizon", Context.MODE_PRIVATE)
     private val files = File(context.filesDir, "weather").apply { mkdirs() }
 
     val spots = mutableStateListOf<Spot>()
@@ -64,12 +65,12 @@ class Store private constructor(private val context: Context) {
     val canLocate get() = context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
     /** Finds the phone, then gets the weather for every place that is older than [olderThan] minutes. */
-    suspend fun refresh(olderThan: Int) {
+    suspend fun refresh(olderThan: Int, locate: Boolean = true) {
         if (loading) return
         loading = true
         problem = null
         try {
-            if (canLocate) locate()
+            if (locate && canLocate) locate()
             val now = System.currentTimeMillis()
             coroutineScope {
                 for (s in spots.toList()) {
@@ -79,6 +80,7 @@ class Store private constructor(private val context: Context) {
             }
         } finally {
             loading = false
+            Notifier.show(this)
         }
     }
 
@@ -213,7 +215,7 @@ class Store private constructor(private val context: Context) {
     companion object {
         private const val FORECAST = "https://api.open-meteo.com/v1/forecast?wind_speed_unit=ms&timeformat=unixtime&forecast_days=7" +
             "&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m" +
-            "&hourly=temperature_2m,weather_code,cloud_cover,precipitation,uv_index,visibility,dew_point_2m,pressure_msl" +
+            "&hourly=temperature_2m,weather_code,cloud_cover,precipitation,uv_index,visibility,dew_point_2m,pressure_msl,wind_gusts_10m" +
             "&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,wind_speed_10m_max,precipitation_sum"
 
         @SuppressLint("StaticFieldLeak") // holds the application context only
