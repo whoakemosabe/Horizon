@@ -366,10 +366,14 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
     }
     if (!calm) Canvas(Modifier.fillMaxSize().graphicsLayer { alpha = fade() }) { state.tick; state.precip.drawSettled(state, this) }
 
-    Box(Modifier.align(Alignment.TopCenter).widthIn(max = 560.dp).fillMaxSize().padding(top = top)) {
+    PullSun(fresh, state, Modifier.align(Alignment.TopCenter).padding(top = top)) { band.pull.coerceAtLeast(0f) / dp }
+    // The header makes room for it.
+    Box(
+        Modifier.align(Alignment.TopCenter).widthIn(max = 560.dp).fillMaxSize().padding(top = top)
+            .graphicsLayer { translationY = band.pull.coerceAtLeast(0f) * .5f },
+    ) {
         Box(Modifier.graphicsLayer { translationX = slide.value * .9f; alpha = fade() }) {
             Hero(state, ::progress, { scroll.value.toFloat() }, { band.pull.coerceAtLeast(0f) })
-            PullSun(fresh, state) { band.pull.coerceAtLeast(0f) / dp }
         }
         if (store.spots.size > 1) Row(
             Modifier.padding(start = 22.dp).graphicsLayer { translationY = 50 * dp; alpha = 1 - smooth(0f, .4f, progress()) },

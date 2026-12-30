@@ -109,9 +109,9 @@ class Refresh(private val store: Store, private val scope: CoroutineScope) {
     }
 }
 
-/** In the gap that opens above the cards: a sun, or at night a moon, that comes up with the finger. */
+/** At the top of the screen, where the header makes room: a sun, or at night a moon, that comes up with the finger. */
 @Composable
-fun PullSun(fresh: Refresh, state: SkyState, pull: () -> Float) {
+fun PullSun(fresh: Refresh, state: SkyState, modifier: Modifier, pull: () -> Float) {
     val shown by remember { derivedStateOf { pull() > 20 } }
     if (!shown) return
     val night = Sun.height(state.spot, state.now) < 0
@@ -123,11 +123,10 @@ fun PullSun(fresh: Refresh, state: SkyState, pull: () -> Float) {
     val turn = if (fresh.loading && !Prefs.calm) rememberInfiniteTransition(label = "turn")
         .animateFloat(0f, 1f, infiniteRepeatable(tween(2600, easing = LinearEasing)), label = "turn") else null
     Row(
-        Modifier.padding(start = 22.dp).height(40.dp).graphicsLayer {
+        modifier.height(40.dp).graphicsLayer {
             val p = pull()
-            // The middle between the last line of text and the first card.
-            translationY = (337 + p * .74f - 20).dp.toPx()
-            alpha = smooth(44f, 72f, p)
+            translationY = (p * .25f - 14).dp.toPx()
+            alpha = smooth(28f, 70f, p)
         },
         verticalAlignment = Alignment.CenterVertically,
     ) {
