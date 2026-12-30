@@ -18,12 +18,14 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.Icon
 import android.view.View
 import android.widget.RemoteViews
 import androidx.core.content.edit
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
@@ -32,14 +34,19 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import live.forza.horizon.MainActivity
 import live.forza.horizon.R
+import live.forza.horizon.data.Level
 import live.forza.horizon.data.Prefs
+import live.forza.horizon.data.Sky
 import live.forza.horizon.data.Spot
 import live.forza.horizon.data.Store
 import live.forza.horizon.data.Sun
-import live.forza.horizon.data.clock
+import live.forza.horizon.data.Weather
 import live.forza.horizon.data.codeIcon
 import live.forza.horizon.data.codeLabel
+import live.forza.horizon.data.compassShort
 import live.forza.horizon.data.degrees
+import live.forza.horizon.data.hourLabel
+import live.forza.horizon.data.hourOf
 import live.forza.horizon.data.windText
 
 /** The weather notification that is always there. The status bar icon is the temperature itself. */
@@ -82,33 +89,69 @@ object Notifier {
         val c = store.context
         val w = store.weather[spot.id] ?: return null
         val now = System.currentTimeMillis() / 1000.0
-        val title = "${degrees(w.temp)} ${codeLabel(w.code, Sun.height(spot, now) < 0)}"
+        fun night(t: Double) = Sun.height(spot, t) < 0
+        val condition = codeLabel(w.code, night(now))
+        val official = store.warningsAt(spot, now).firstOrNull()
+        val warning = official?.let { "${it.title}. ${it.time(now, w.offset)}" } ?: w.warning(now)
         val text = "Feels like ${degrees(w.feels)}, wind ${windText(w.wind)}"
-        val warning = store.warningsAt(spot, now).firstOrNull()?.let { "${it.title}. ${it.time(now, w.offset)}" } ?: w.warning(now)
         val today = w.days.first()
 
+        val small = RemoteViews(c.packageName, R.layout.notify_small).apply {
+            setImageViewResource(R.id.icon, codeIcon(w.code, night(now), notification = true))
+            setTextViewText(R.id.title, "${degrees(w.temp)}  $condition")
+            setTextViewText(R.id.text, warning ?: text)
+            setTextViewText(R.id.high, degrees(today.high))
+            setTextViewText(R.id.low, degrees(today.low))
+        }
         val open = RemoteViews(c.packageName, R.layout.notify_open).apply {
-            setTextViewText(R.id.title, title)
-            setTextViewText(R.id.text, "$text\nHigh ${degrees(today.high)}, low ${degrees(today.low)}")
-            setTextViewText(R.id.warning, warning)
+            setInt(R.id.sky, "setBackgroundResource", sky(w.code, Sun.height(spot, now)))
+            setImageViewResource(R.id.icon, codeIcon(w.code, night(now)))
+            setTextViewText(R.id.temp, degrees(w.temp))
+            setTextViewText(R.id.title, condition)
+            setTextViewText(R.id.text, "Feels ${degrees(w.feels)}, ${windText(w.wind)} ${compassShort(w.windFrom)}")
+            setTextViewText(R.id.high, degrees(today.high))
+            setTextViewText(R.id.low, degrees(today.low))
             setViewVisibility(R.id.warning, if (warning == null) View.GONE else View.VISIBLE)
-            removeAllViews(R.id.hours)
-            for (h in w.hours.filter { it.time > now }.take(6)) addView(
-                R.id.hours,
-                RemoteViews(c.packageName, R.layout.notify_hour).apply {
-                    setTextViewText(R.id.hour, clock(h.time.toDouble(), w.offset))
-                    setImageViewResource(R.id.icon, codeIcon(h.code, Sun.height(spot, h.time.toDouble()) < 0, notification = true))
-                    setTextViewText(R.id.temp, degrees(h.temp))
+            setTextViewText(R.id.warning_text, warning)
+            setInt(
+                R.id.warning, "setBackgroundResource",
+                when (official?.level) {
+                    Level.Yellow -> R.drawable.n_level_yellow
+                    Level.Orange -> R.drawable.n_level_orange
+                    Level.Red -> R.drawable.n_level_red
+                    null -> R.drawable.n_level_none // our own reading of the forecast is not an official warning
                 },
             )
+            val ink = if (official == null) Color.WHITE else 0xFF1B1408.toInt()
+            setTextColor(R.id.warning_text, ink)
+            setInt(R.id.warning_icon, "setColorFilter", ink)
+            removeAllViews(R.id.hours)
+            removeAllViews(R.id.temps)
+            for (i in 0 until COLUMNS) {
+                val t = column(i.toFloat(), now)
+                addView(
+                    R.id.hours,
+                    RemoteViews(c.packageName, R.layout.notify_hour).apply {
+                        setTextViewText(R.id.hour, if (i == 0) "Now" else hourLabel(hourOf(t, w.offset)))
+                        setImageViewResource(R.id.icon, codeIcon(if (i == 0) w.code else w.hour(t).code, night(t)))
+                    },
+                )
+                addView(R.id.temps, RemoteViews(c.packageName, R.layout.notify_temp).apply { setTextViewText(R.id.temp, degrees(w.tempAt(t, now))) })
+            }
+            // With large system text the room is needed for the text.
+            if (c.resources.configuration.fontScale > 1.15f) setViewVisibility(R.id.curve, View.GONE)
+            else setImageViewBitmap(R.id.curve, curve(c, w, now))
         }
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         return Notification.Builder(c, CHANNEL)
             .setSmallIcon(Icon.createWithBitmap(number(c, degrees(w.temp))))
-            .setContentTitle(title)
+            .setColor(official?.level?.color?.toInt() ?: 0xFF3D7BD0.toInt())
+            // For watches and phones that show their own layout.
+            .setContentTitle("${degrees(w.temp)} $condition")
             .setContentText(warning ?: text)
             .setSubText(spot.name)
             .setStyle(Notification.DecoratedCustomViewStyle())
+            .setCustomContentView(small)
             .setCustomBigContentView(open)
             .setContentIntent(PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java), flags))
             // From Android 14 it can be swiped away; this puts it back.
@@ -120,6 +163,58 @@ object Notifier {
             .setCategory(Notification.CATEGORY_STATUS)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .build()
+    }
+
+    private const val COLUMNS = 7
+    private const val STEP = 2 // hours
+
+    /** The time of a column: now, and then every second whole hour. */
+    private fun column(i: Float, now: Double): Double {
+        val base = floor(now / 3600) * 3600
+        return if (i < 1) now + (base + STEP * 3600 - now) * i else base + i * STEP * 3600
+    }
+
+    /** The panel has the color of the sky outside. */
+    private fun sky(code: Int, height: Float): Int = when {
+        Sky.of(code) == Sky.Thunder -> R.drawable.n_sky_storm
+        height < -.08f -> R.drawable.n_sky_night
+        code >= 3 -> R.drawable.n_sky_gray
+        height < .06f -> R.drawable.n_sky_dusk
+        else -> R.drawable.n_sky_day
+    }
+
+    /** The temperature of the next 12 hours as a line with a dot under each icon, and rain or snow as bars below it. */
+    private fun curve(c: Context, w: Weather, now: Double): Bitmap {
+        val d = c.resources.displayMetrics.density
+        val wide = 330 * d
+        val high = 26 * d
+        val out = Bitmap.createBitmap(wide.roundToInt(), high.roundToInt(), Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val hours = (COLUMNS - 1) * STEP
+        fun x(h: Float) = wide * (h / STEP + .5f) / COLUMNS
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        for (h in 0..hours) {
+            val hour = w.hour(column(h / STEP.toFloat(), now))
+            if (hour.mm < .05f) continue
+            val tall = (3 + 15 * (hour.mm / 3).coerceAtMost(1f)) * d
+            paint.color = if (Sky.of(hour.code) == Sky.Snow) 0x8CDDF3FF.toInt() else 0xA654BDFF.toInt()
+            canvas.drawRoundRect(x(h - .32f), high - tall, x(h + .32f), high, 2 * d, 2 * d, paint)
+        }
+        val temps = FloatArray(hours * 4 + 1) { w.tempAt(column(it / 4f / STEP, now), now) }
+        val lo = temps.min()
+        val span = (temps.max() - lo).coerceAtLeast(2f)
+        fun y(t: Float) = 20 * d - (t - lo) / span * 14 * d
+        val path = Path()
+        temps.forEachIndexed { i, t -> if (i == 0) path.moveTo(x(0f), y(t)) else path.lineTo(x(i / 4f), y(t)) }
+        paint.color = Color.WHITE
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 2 * d
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeJoin = Paint.Join.ROUND
+        canvas.drawPath(path, paint)
+        paint.style = Paint.Style.FILL
+        for (i in 0 until COLUMNS) canvas.drawCircle(x((i * STEP).toFloat()), y(temps[i * STEP * 4]), (if (i == 0) 4f else 2.8f) * d, paint)
+        return out
     }
 
     /** The temperature drawn as large as the icon allows. */
