@@ -48,7 +48,7 @@ private const val FRESH = 40 * 60_000L
 
 /**
  * A picture of the rain map. A live map in the list would cost a lot of memory, so the map runs for a
- * moment, takes its own picture and stops. The picture is kept until it is 40 minutes old.
+ * moment, takes its own picture, reads what the full map will need, and stops. The picture is kept until it is 40 minutes old.
  */
 @Composable
 fun MapCard(state: SkyState, open: () -> Unit) {
@@ -71,14 +71,13 @@ fun MapCard(state: SkyState, open: () -> Unit) {
         if (System.currentTimeMillis() - taken > FRESH) {
             delay(1800) // the first seconds belong to the sky
             working = true
-            delay(30_000)
+            delay(45_000)
             working = false
         }
     }
     LaunchedEffect(taken) {
         val p = picture ?: return@LaunchedEffect
         if (!working) return@LaunchedEffect
-        working = false
         withContext(Dispatchers.IO) {
             runCatching {
                 file.parentFile?.mkdirs()
@@ -95,13 +94,13 @@ fun MapCard(state: SkyState, open: () -> Unit) {
             if (working) key(spot.id) {
                 AndroidView(
                     { c ->
-                        MapPage(c, spot, 4.4, still = true) { m ->
+                        MapPage(c, spot, still = true) { m ->
                             when (m.optString("what")) {
                                 "photo" -> {
                                     val b = Base64.decode(m.getString("data").substringAfter(','), Base64.DEFAULT)
                                     BitmapFactory.decodeByteArray(b, 0, b.size)?.let { picture = it.asImageBitmap(); taken = System.currentTimeMillis() }
                                 }
-                                "problem" -> working = false
+                                "done", "problem" -> working = false
                             }
                         }.apply { isClickable = false; importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
                     },

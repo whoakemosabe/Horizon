@@ -34,8 +34,7 @@ export const style = {
       filter: ['all', ['==', ['get', 'admin_level'], 2], ['!=', ['get', 'maritime'], 1]],
       paint: { 'line-color': '#9fb2d6', 'line-opacity': .5, 'line-width': .8, 'line-dasharray': [3, 2] },
     },
-    place('village', ['match', ['get', 'class'], ['village'], true, false], 8, 11, '#b9c5dc'),
-    place('town', ['==', ['get', 'class'], 'town'], 5.6, 12, '#d3dcee'),
-    place('city', ['==', ['get', 'class'], 'city'], 3.5, 13.5, '#ffffff'),
+    // Towns with weather are drawn by towns.js. This is for the small places between them.
+    place('village', ['match', ['get', 'class'], ['village', 'hamlet'], true, false], 9, 11, '#b9c5dc'),
   ],
 }

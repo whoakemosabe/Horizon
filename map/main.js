@@ -1,16 +1,27 @@
 // The rain and wind map. The app draws all controls and calls H; this page answers through App.
 import { Map as Chart, addProtocol, setWorkerUrl } from 'maplibre-gl'
 import { style } from './style.js'
-import { HOUR, rain, wind, windowFor } from './forecast.js'
+import { HOUR, area, areaFor, hour, mm, run, startThread } from './forecast.js'
+import { kept as keep, recall, remember, tidyBase, tidyData, tries } from './keep.js'
 import { Field } from './field.js'
 import { Streaks } from './streaks.js'
+import { Towns } from './towns.js'
 
 const tell = (what, data = {}) => globalThis.App?.post(JSON.stringify({ what, ...data }))
 const RADAR = 'https://tilecache.rainviewer.com'
-let map, field, streaks, pin, still = false
+let map, field, streaks, towns, pin, still = false
 let spot = [0, 0], point = [0, 0]
 let time = Date.now() / 1000, showRain = true, showWind = true
 let frames = [], use = false, now = time
+
+// ---------- the map under the weather ----------
+
+const MAP = 'https://tiles.openfreemap.org'
+addProtocol('keep', async (request) => {
+  const url = request.url.replace('keep://', 'https://'), list = request.type === 'json'
+  const r = await keep(url, { renew: list })
+  return { data: list ? await r.json() : r.status === 200 ? await r.arrayBuffer() : new ArrayBuffer(0) }
+})
 
 // ---------- radar ----------
 
@@ -27,7 +38,7 @@ addProtocol('radar', async (request, stop) => {
       if (stop.signal.aborted) throw new DOMException('', 'AbortError')
     }
     sent.push(performance.now())
-    const r = await fetch(url)
+    const r = await keep(url)
     if (!r.ok) throw new Error('radar ' + r.status)
     kept.set(url, await r.arrayBuffer())
     if (kept.size > 260) kept.delete(kept.keys().next().value)
@@ -45,18 +56,60 @@ async function pixels(url) {
   return p.getImageData(0, 0, 256, 256).data
 }
 
-async function loadRadar() {
-  const j = await (await fetch('https://api.rainviewer.com/public/weather-maps.json', { cache: 'no-cache' })).json()
+const SCALE = 5
+/** Whether a radar reaches this place. That does not change, so it is asked once. */
+async function reached() {
+  const key = 'reach ' + spot.map((v) => v.toFixed(1)), old = await recall(key)
+  if (old && Date.now() - old.t < 5 * 86400000) return old.v
+  const [x, y] = spotTile(SCALE), fx = Math.floor(x), fy = Math.floor(y)
+  const p = await pixels(`${RADAR}/v2/coverage/0/256/${SCALE}/${fx}/${fy}/0/0_0.png`)
+  const v = p[(Math.floor((y - fy) * 256) * 256 + Math.floor((x - fx) * 256)) * 4 + 3] < 90
+  remember(key, v)
+  return v
+}
+async function radarList() {
+  const old = await recall('radar')
+  if (old && Date.now() - old.t < 6 * 60000) return old.v
+  const j = await (await tries('https://api.rainviewer.com/public/weather-maps.json', { cache: 'no-cache' })).json()
   // Every second picture: 20 minutes apart is smooth enough and halves the data.
   const list = j.radar.past.slice(-13).filter((_, i, a) => (a.length - 1 - i) % 2 === 0)
-  const [x, y] = spotTile(5), fx = Math.floor(x), fy = Math.floor(y), at = (Math.floor((y - fy) * 256) * 256 + Math.floor((x - fx) * 256)) * 4 + 3
-  const covered = (await pixels(`${RADAR}/v2/coverage/0/256/5/${fx}/${fy}/0/0_0.png`))[at] < 90
-  let seen = false
-  if (covered) {
-    const p = await pixels(`${j.host}${list.at(-1).path}/256/5/${fx}/${fy}/2/1_1.png`)
-    for (let i = 3; i < p.length && !seen; i += 4) seen = p[i] > 60
+  const v = list.map((f) => ({ time: f.time, id: 'r' + f.time, plain: j.host + f.path, url: `${j.host.replace('https', 'radar')}${f.path}/512/{z}/{x}/{y}/2/1_1.png` }))
+  remember('radar', v)
+  return v
+}
+/** The model is wet all around but the radar shows nothing at all: that station is probably off. */
+async function silent() {
+  const t = Date.now() / 1000
+  await until(() => pair('rain', rainAt(t)), () => need('rain', rainAt(t)[0]))
+  if (wetAround() < .15) return false
+  const [x, y] = spotTile(SCALE), p = await pixels(`${frames.at(-1).plain}/256/${SCALE}/${Math.floor(x)}/${Math.floor(y)}/2/1_1.png`)
+  for (let i = 3; i < p.length; i += 4) if (p[i] > 60) return false
+  return true
+}
+async function startRadar(ask, reach) {
+  let list, covered
+  try { [list, covered] = await Promise.all([ask, reach]) } catch (e) {
+    console.warn(e)
+    tell('radar', { times: [], covered: false, off: false, failed: true })
+    // No connection now. Try again later.
+    setTimeout(() => startRadar(radarList(), reached()), 8000)
+    return
   }
-  return { list: list.map((f) => ({ time: f.time, id: 'r' + f.time, url: `${j.host.replace('https', 'radar')}${f.path}/512/{z}/{x}/{y}/2/1_1.png` })), covered, seen }
+  frames = list; now = frames.at(-1).time; use = covered
+  if (covered) {
+    map.addSource('blind', { type: 'raster', tiles: [`${RADAR.replace('https', 'radar')}/v2/coverage/0/512/{z}/{x}/{y}/0/0_0.png`], tileSize: 512, maxzoom: 7 })
+    map.addLayer({ id: 'blind', type: 'raster', source: 'blind', paint: { 'raster-opacity': 0, 'raster-opacity-transition': { duration: 0 }, 'raster-fade-duration': 0 } }, 'field')
+    addFrame(frames.at(-1))
+  }
+  tell('radar', { times: frames.map((f) => f.time), covered, off: false })
+  draw()
+  if (!covered) return
+  setTimeout(() => frames.toReversed().forEach((f, i) => setTimeout(() => { addFrame(f); draw() }, i * 200)), 1500)
+  if (await silent()) {
+    use = false
+    tell('radar', { times: frames.map((f) => f.time), covered, off: true })
+    draw()
+  }
 }
 
 function addFrame(f) {
@@ -75,10 +128,10 @@ function need(kind, hour, first = false) {
   const key = kind + hour
   if (!win || store.has(key)) return
   if (queue.some((q) => q.key === key)) { if (first) queue.sort((a, b) => (b.key === key) - (a.key === key)); return }
-  queue[first ? 'unshift' : 'push']({ key, kind, hour, win })
+  queue[first ? 'unshift' : 'push']({ key, kind, hour, win, first })
   pump()
 }
-let failed = 0
+let failed = 0, again
 function pump() {
   while (busy < 4 && queue.length) {
     const q = queue.shift()
@@ -86,13 +139,15 @@ function pump() {
     busy++
     const slot = {}
     store.set(q.key, slot)
-    ;(q.kind === 'rain' ? rain : wind)(q.win, q.hour).then((data) => {
+    hour(q.kind, q.win, q.hour, q.first).then((data) => {
       failed = 0
       if (q.win === win) { slot.data = data; draw() }
     }, (e) => {
       console.warn(e)
       if (q.win === win) store.delete(q.key)
-      if (++failed === 3) tell('problem')
+      if (++failed >= 2) tell('problem')
+      clearTimeout(again)
+      again = setTimeout(draw, 5000)
     }).finally(() => { busy--; pump(); state() })
   }
 }
@@ -116,16 +171,35 @@ function look() {
   const inside = win && b.getWest() >= win.box[0] && b.getEast() <= win.box[2] && b.getSouth() >= win.box[1] && b.getNorth() <= win.box[3]
   // Zoomed in a lot, the averaged cells are too rough: read them again.
   if (inside && (win.step === 1 || (win.box[2] - win.box[0]) < w * 4)) return
-  const next = windowFor(b.getWest() - w * .3, b.getSouth() - h * .2, b.getEast() + w * .3, b.getNorth() + h * .2, map.getZoom())
-  if (!next) return
+  const next = areaFor(b.getWest() - w * .22, b.getSouth() - h * .12, b.getEast() + w * .22, b.getNorth() + h * .12, map.getZoom())
+  if (next) take(next)
+}
+function take(next) {
   win = next; store = new Map(); queue = []
+  const { key, x0, y0, w, h, step, box } = next
+  if (map.getZoom() < 6.5) remember('area', { key, x0, y0, w, h, step, box })
   draw()
 }
 
 function ask() {
+  if (towns?.alone) { const [a, b] = windAt(time); need('air', b); need('air', a) }
   const [a, b] = windAt(time), [c, d] = rainAt(time)
   if (showWind) { need('wind', b, true); need('wind', a, true) }
   if (showRain && !radarNow()) { need('rain', d, true); need('rain', c, true) }
+}
+/** Weather at a town out of the model files. */
+function townFromModel(lon, lat) {
+  const p = win && pair('air', windAt(time)), r = win && pair('rain', rainAt(time))
+  if (!p) { if (win) ask(); return null }
+  const [x, y] = win.at(lon, lat)
+  if (!(x >= 0 && y >= 0 && x < 1 && y < 1)) return null
+  const [a, b, k] = p, i = Math.floor(y * a.h) * a.w + Math.floor(x * a.w), mix = (n) => a[n][i] * (1 - k) + b[n][i] * k
+  const j = (Math.floor(y * win.h) * win.w + Math.floor(x * win.w)) * 2, fall = r ? mm(r[0].px[j]) * (1 - r[2]) + mm(r[1].px[j]) * r[2] : 0
+  const cloud = mix('v'), white = r && r[0].px[j + 1] > 128
+  const code = fall > .15 ? (white ? (fall > 2 ? 75 : 73) : fall < .4 ? 51 : fall > 4 ? 65 : 61) : cloud < 25 ? 0 : cloud < 75 ? 2 : 3
+  // The height of the sun, good to a degree or so.
+  const d = time / 86400 + 2440587.5 - 2451545, tilt = -23.44 * Math.cos((d + 11) * 2 * Math.PI / 365.24 + .017) * Math.PI / 180, turn = ((time % 86400) / 240 - 180 + lon) * Math.PI / 180, f = lat * Math.PI / 180
+  return { temp: mix('u'), code, day: Math.sin(f) * Math.sin(tilt) + Math.cos(f) * Math.cos(tilt) * Math.cos(turn) > -.015 }
 }
 /** Reads ahead, when the slider is used. */
 function ahead(until) {
@@ -163,6 +237,7 @@ function draw() {
   if (rainy) field.show(win, ...rainy)
   field.alpha = !radar && showRain && rainy ? 1 : 0
   if (windy) streaks?.show(win, ...windy)
+  towns?.show(time)
   map.triggerRepaint()
   report(rainy, windy)
   state()
@@ -174,9 +249,10 @@ function report(rainy, windy) {
   const o = {}
   if (x >= 0 && y >= 0 && x < 1 && y < 1) {
     if (rainy && !radarNow()) {
-      const i = Math.floor(y * win.h) * win.w + Math.floor(x * win.w), k = rainy[2]
-      o.mm = Math.max(0, rainy[0].mm[i] * (1 - k) + rainy[1].mm[i] * k)
-      o.snow = Math.max(0, rainy[0].snow[i] * (1 - k) + rainy[1].snow[i] * k)
+      const i = (Math.floor(y * win.h) * win.w + Math.floor(x * win.w)) * 2, k = rainy[2]
+      const a = mm(rainy[0].px[i]) * (1 - k), b = mm(rainy[1].px[i]) * k
+      o.mm = a + b
+      o.snow = (a * rainy[0].px[i + 1] + b * rainy[1].px[i + 1]) / 255
     }
     if (windy) {
       const v = streaks.wind(...point)
@@ -189,7 +265,6 @@ function report(rainy, windy) {
 
 function placePin(to) {
   point = to
-  pin.style.display = 'block'
   movePin()
   if (win) draw()
 }
@@ -206,12 +281,18 @@ globalThis.H = {
     pin = document.getElementById('pin')
     // The app can load this page before it has a size.
     while (!innerHeight || !innerWidth) await new Promise((r) => setTimeout(r, 30))
+    // Everything that can start before the map does.
+    const list = still ? null : radarList(), reach = still ? null : reached()
+    list?.catch(() => {}); reach?.catch(() => {})
+    run('near').catch(() => {})
+    const last = recall('area'), thread = startThread()
     // A worker from a text address works in every WebView; one from a file address does not.
     setWorkerUrl(URL.createObjectURL(new Blob([await (await fetch('worker.js')).text()], { type: 'text/javascript' })))
+    const viaPhone = (url) => url.startsWith(MAP) ? { url: url.replace('https://', 'keep://') } : undefined
     map = new Chart({
-      container: 'map', style, center: spot, zoom: o.zoom ?? 5, minZoom: 2.5, maxZoom: 10,
+      container: 'map', style, center: spot, zoom: o.zoom ?? 5, minZoom: 2.5, maxZoom: 10, transformRequest: viaPhone,
       attributionControl: false, dragRotate: false, pitchWithRotate: false, touchPitch: false, renderWorldCopies: false,
-      interactive: !still, fadeDuration: still ? 0 : 200, pixelRatio: Math.min(devicePixelRatio, 2.5),
+      interactive: !still, fadeDuration: 0, pixelRatio: Math.min(devicePixelRatio, 2.5),
       canvasContextAttributes: { preserveDrawingBuffer: still, antialias: false },
     })
     // The controls cover the bottom, so the middle of the map is a bit higher.
@@ -222,32 +303,39 @@ globalThis.H = {
     if (!still) streaks = new Streaks(map, document.getElementById('wind'))
     else streaks = { show() {}, wind: () => null }
     if (streaks.on !== undefined) { streaks.on = showWind; streaks.calm = !!o.calm }
-    const radar = still ? Promise.resolve(null) : loadRadar().catch((e) => { console.warn(e); return null })
-    await new Promise((r) => map.once('style.load', r))
+    pin.style.display = 'block'
+    movePin()
+    if (!still) towns = new Towns(map, { name: o.name, lon: o.lon, lat: o.lat }, !!o.fahrenheit, 210, townFromModel)
+    towns?.show(time)
+    await Promise.all([thread, new Promise((r) => map.once('style.load', r))])
     field = new Field()
     map.addLayer(field, 'road')
+    // The part of the model from last time, when it still fits: its hours are on the phone.
+    const old = (await last)?.v
+    if (old) {
+      const a = area(old), b = map.getBounds()
+      if (b.getWest() >= a.box[0] && b.getEast() <= a.box[2] && b.getSouth() >= a.box[1] && b.getNorth() <= a.box[3]) win = a
+    }
+    if (still && o.view) {
+      // The picture for the main screen reads the same part as the big map will, so that one opens at once.
+      const z = 512 * 2 ** o.view.zoom, half = o.view.w / 2 / z, up = (o.view.h + 60 - 210) / 2 / z, down = o.view.h / z - up
+      const [x, y] = spotTile(0), lat = (v) => (Math.atan(Math.exp(Math.PI * (1 - 2 * v))) * 2 - Math.PI / 2) * 180 / Math.PI
+      const west = (x - half) * 360 - 180, east = (x + half) * 360 - 180, north = lat(y - up), south = lat(y + down)
+      if (!win || west < win.box[0] || east > win.box[2] || south < win.box[1] || north > win.box[3]) {
+        const w = east - west, h = north - south
+        const a = areaFor(west - w * .22, south - h * .12, east + w * .22, north + h * .12, o.view.zoom)
+        if (a) take(a)
+      }
+    }
     if (still) showWind = false
     look()
-    if (!still) placePin(spot); else { pin.style.display = 'block'; movePin() }
-    map.on('moveend', look)
-    map.on('click', (e) => { placePin([e.lngLat.lng, e.lngLat.lat]); tell('picked', { own: false }) })
-    tell('ready')
-    if (still) return photo()
-
-    const r = await radar
-    if (r) {
-      // The weather model is wet all around but the radar shows nothing: that station is probably off.
-      await until(() => pair('rain', rainAt(Date.now() / 1000)), () => need('rain', rainAt(Date.now() / 1000)[0], true))
-      const off = r.covered && !r.seen && wetAround() > .15
-      frames = r.list; now = frames.at(-1).time
-      use = r.covered && !off
-      map.addSource('blind', { type: 'raster', tiles: [`${RADAR.replace('https', 'radar')}/v2/coverage/0/512/{z}/{x}/{y}/0/0_0.png`], tileSize: 512, maxzoom: 7 })
-      map.addLayer({ id: 'blind', type: 'raster', source: 'blind', paint: { 'raster-opacity': 0, 'raster-opacity-transition': { duration: 0 }, 'raster-fade-duration': 0 } }, 'field')
-      if (use) addFrame(frames.at(-1))
-      tell('radar', { times: frames.map((f) => f.time), covered: r.covered, off })
-      if (use) setTimeout(() => frames.toReversed().forEach((f, i) => setTimeout(() => { addFrame(f); draw() }, i * 250)), 2500)
-    } else tell('radar', { times: [], covered: false, off: false })
     draw()
+    map.on('moveend', look)
+    map.on('click', (e) => { placePin([e.lngLat.lng, e.lngLat.lat]); tell('picked') })
+    tell('ready')
+    setTimeout(() => { tidyBase(); tidyData() }, 15000)
+    if (still) return photo(o.ahead ?? 0)
+    startRadar(list, reach)
   },
   time(t) { time = t; if (map) draw() },
   ahead(t) { ahead(t) },
@@ -256,12 +344,14 @@ globalThis.H = {
     if (streaks) { streaks.on = w }
     if (map) draw()
   },
-  home() { placePin(spot); map.easeTo({ center: spot, zoom: 5.6, duration: 700 }) },
+  /** Shown again after it was hidden. */
+  back() { placePin(spot); map.jumpTo({ center: spot, zoom: 5.2 }) },
+  home() { placePin(spot); map.easeTo({ center: spot, zoom: 5.2, duration: 600 }) },
 }
 
-async function until(test, first) {
+async function until(test, first, seconds = 12) {
   first()
-  for (let i = 0; i < 60 && !test(); i++) await new Promise((r) => setTimeout(r, 150))
+  for (let i = 0; i < seconds * 7 && !test(); i++) await new Promise((r) => setTimeout(r, 150))
 }
 function wetAround() {
   const p = pair('rain', rainAt(Date.now() / 1000))
@@ -270,19 +360,26 @@ function wetAround() {
   for (let a = -1; a <= 1; a += .1) for (let b = -1; b <= 1; b += .1) {
     const [x, y] = win.at(spot[0] + a * 2, spot[1] + b)
     if (x < 0 || y < 0 || x >= 1 || y >= 1) continue
-    all++; if (p[0].mm[Math.floor(y * win.h) * win.w + Math.floor(x * win.w)] > .3) wet++
+    all++; if (mm(p[0].px[(Math.floor(y * win.h) * win.w + Math.floor(x * win.w)) * 2]) > .3) wet++
   }
   return wet / (all || 1)
 }
 
 /** One picture of the map, for the card on the main screen. */
-async function photo() {
+async function photo(hours) {
   await until(() => pair('rain', rainAt(time)), draw)
   if (!pair('rain', rainAt(time))) return tell('problem')
   draw()
   if (!map.areTilesLoaded()) await new Promise((r) => { map.once('idle', r); setTimeout(r, 9000) })
-  map.once('render', () => tell('photo', { data: map.getCanvas().toDataURL('image/jpeg', .9) }))
-  map.triggerRepaint()
+  const data = await new Promise((r) => { map.once('render', () => r(map.getCanvas().toDataURL('image/jpeg', .9))); map.triggerRepaint() })
+  // Then the next hours, for when the big map is opened.
+  showWind = true
+  draw()
+  ahead(time + hours * HOUR)
+  tell('photo', { data })
+  await until(() => !busy && !queue.length, () => {}, 25)
+  tell('done')
 }
 
+addEventListener('online', () => { if (map) draw() })
 tell('hello')

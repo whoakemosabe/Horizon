@@ -1,5 +1,7 @@
 package live.forza.horizon.ui
 
+import android.content.Context
+import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
@@ -30,6 +32,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -48,6 +51,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -73,6 +77,7 @@ import com.kyant.shapes.RoundedRectangle
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import live.forza.horizon.data.Prefs
 import live.forza.horizon.data.Sky
 import live.forza.horizon.data.Spot
@@ -112,24 +117,36 @@ class MapTime(val opened: Double) {
     fun notch(at: Float): Int = if (at < split - .001f) (at / split * (radar.size - 1)).roundToInt() - radar.size else floor(time(at) / 3600).toInt() - floor(now / 3600).toInt()
 }
 
-@Composable
-fun MapScreen(open: Boolean, spot: Spot, weather: Weather, onClose: () -> Unit) = AnimatedVisibility(
-    open,
-    enter = slideInVertically(spring(.9f, 380f)) { it / 8 } + fadeIn(),
-    exit = slideOutVertically(spring(1f, 420f)) { it / 8 } + fadeOut(),
-) {
-    BackHandler(onBack = onClose)
-    val time = remember { MapTime(System.currentTimeMillis() / 1000.0) }
-    var at by remember { mutableFloatStateOf(0f) }
-    var playing by remember { mutableStateOf(false) }
-    var ready by remember { mutableStateOf(false) }
-    var loading by remember { mutableStateOf(true) }
-    var problem by remember { mutableStateOf(false) }
-    var moved by remember { mutableStateOf(false) }
-    var rain by remember { mutableStateOf(true) }
-    var wind by remember { mutableStateOf(true) }
-    var point by remember { mutableStateOf(JSONObject()) }
-    var page by remember { mutableStateOf<MapPage?>(null) }
+/** The map page and everything the controls know. It lives on for a while after closing, so opening again is instant. */
+private class MapModel(context: Context, val spot: Spot) {
+    private val born = System.currentTimeMillis()
+    private val unit = Prefs.temp
+    private val calm = Prefs.calm
+    val time = MapTime(born / 1000.0)
+    var at by mutableFloatStateOf(0f)
+    var playing by mutableStateOf(false)
+    var ready by mutableStateOf(false)
+    var loading by mutableStateOf(true)
+    var problem by mutableStateOf(false)
+    var moved by mutableStateOf(false)
+    var rain by mutableStateOf(true)
+    var wind by mutableStateOf(true)
+    var point by mutableStateOf(JSONObject())
+    val page = MapPage(context, spot, still = false, ::hear)
+    private var hid = false
+
+    fun fits(s: Spot) = !page.gone && s.id == spot.id && abs(s.lat - spot.lat) < .03 && abs(s.lon - spot.lon) < .03 &&
+        unit == Prefs.temp && calm == Prefs.calm && System.currentTimeMillis() - born < 10 * 60_000
+
+    fun hide() { hid = true; playing = false; page.onPause() }
+    fun show() {
+        if (!hid) return
+        hid = false
+        page.onResume()
+        at = time.split
+        moved = false
+        page.tell("back()")
+    }
 
     fun hear(m: JSONObject) {
         when (m.optString("what")) {
@@ -141,21 +158,53 @@ fun MapScreen(open: Boolean, spot: Spot, weather: Weather, onClose: () -> Unit) 
             "radar" -> {
                 val t = m.getJSONArray("times")
                 val fine = m.optBoolean("covered") && !m.optBoolean("off") && t.length() > 1
-                time.note = if (m.optBoolean("off")) "The radar here looks offline" else if (!fine) "No radar here" else ""
+                time.note = if (fine || m.optBoolean("failed")) "" else if (m.optBoolean("off")) "The radar here looks offline" else "No radar here"
                 val was = time.time(at)
-                val touched = at > 0
-                if (fine) time.radar = List(t.length()) { t.getLong(it).toDouble() }
+                val touched = abs(at - time.split) > .001f
+                time.radar = if (fine) List(t.length()) { t.getLong(it).toDouble() } else emptyList()
                 at = if (touched) time.place(was).coerceIn(0f, 1f) else time.split
             }
         }
     }
+}
 
+private class Held { var model: MapModel? = null }
+
+@Composable
+fun MapScreen(open: Boolean, spot: Spot, weather: Weather, onClose: () -> Unit) {
+    val held = remember { Held() }
+    val context = LocalContext.current
+    if (open && held.model?.fits(spot) != true) {
+        held.model?.page?.close()
+        held.model = MapModel(context, spot)
+    }
+    LaunchedEffect(open) {
+        val m = held.model ?: return@LaunchedEffect
+        if (open) m.show() else {
+            delay(600) // the closing motion
+            m.hide()
+            delay(4 * 60_000)
+            m.page.close()
+            held.model = null
+        }
+    }
+    DisposableEffect(Unit) { onDispose { held.model?.page?.close(); held.model = null } }
+    AnimatedVisibility(
+        open,
+        enter = slideInVertically(spring(.9f, 380f)) { it / 8 } + fadeIn(),
+        exit = slideOutVertically(spring(1f, 420f)) { it / 8 } + fadeOut(),
+    ) { held.model?.let { MapContent(it, weather, onClose) } }
+}
+
+@Composable
+private fun MapContent(m: MapModel, weather: Weather, onClose: () -> Unit) = with(m) {
+    BackHandler(onBack = onClose)
     LaunchedEffect(ready) {
-        if (ready) snapshotFlow { time.time(at) }.collect { page?.tell("time($it)") }
+        if (ready) snapshotFlow { time.time(at) }.collect { page.tell("time($it)") }
     }
     LaunchedEffect(playing) {
         if (!playing) return@LaunchedEffect
-        page?.tell("ahead(${time.time(1f)})")
+        page.tell("ahead(${time.time(1f)})")
         if (at > .995f) at = 0f
         var last = 0L
         while (at < 1) withFrameNanos { n ->
@@ -169,15 +218,15 @@ fun MapScreen(open: Boolean, spot: Spot, weather: Weather, onClose: () -> Unit) 
     }
 
     Box(Modifier.fillMaxSize().background(Color(0xFF0D1628)).pointerInput(Unit) {}) {
-        AndroidView({ c -> MapPage(c, spot, 5.2, still = false, ::hear).also { page = it } }, Modifier.fillMaxSize(), onRelease = { page = null; it.close() })
+        AndroidView({ (page.parent as? ViewGroup)?.removeView(page); page }, Modifier.fillMaxSize())
 
         // Shades behind the status bar and the controls.
         Box(Modifier.fillMaxWidth().height(130.dp).background(Brush.verticalGradient(listOf(Color(0xB30B1224), Color.Transparent))))
         Row(Modifier.statusBarsPadding().fillMaxWidth().padding(14.dp, 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             Round(Icons.ArrowLeft, "Back") { Feel.tap(); onClose() }
             Text(spot.name, Modifier.weight(1f).padding(start = 4.dp), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            Layer(Icons.Drop, "Rain", rain) { rain = it; page?.tell("layers($it,$wind)") }
-            Layer(Icons.Wind, "Wind", wind) { wind = it; page?.tell("layers($rain,$it)") }
+            Layer(Icons.Drop, "Rain", rain) { rain = it; page.tell("layers($it,$wind)") }
+            Layer(Icons.Wind, "Wind", wind) { wind = it; page.tell("layers($rain,$it)") }
         }
 
         Column(
@@ -185,7 +234,7 @@ fun MapScreen(open: Boolean, spot: Spot, weather: Weather, onClose: () -> Unit) 
             horizontalAlignment = Alignment.End,
         ) {
             if (moved) Box(Modifier.padding(bottom = 10.dp)) {
-                Round(Icons.Crosshair, "Back to ${spot.name}") { Feel.land(); moved = false; page?.tell("home()") }
+                Round(Icons.Crosshair, "Back to ${spot.name}") { Feel.land(); moved = false; page.tell("home()") }
             }
             Column(Modifier.fillMaxWidth().background(Panel, CardShape).padding(18.dp, 14.dp, 18.dp, 12.dp)) {
                 val t = time.time(at)
@@ -198,13 +247,19 @@ fun MapScreen(open: Boolean, spot: Spot, weather: Weather, onClose: () -> Unit) 
                         Alignment.Center,
                     ) { Icon(if (playing) Icons.Pause else Icons.Play, if (playing) "Pause" else "Play", Modifier.size(20.dp), tint = Color(0xFF111827)) }
                     Column(Modifier.padding(start = 14.dp).weight(1f)) {
-                        Text(if (here) "Now" else dayAndTime(t, time.opened, weather.offset), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        // Now: what is coming. Any other time: which time.
+                        Text(
+                            if (here) weather.outlook(time.opened) else dayAndTime(t, time.opened, weather.offset),
+                            fontSize = if (here) 17.sp else 20.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold, maxLines = if (here) 2 else 1,
+                        )
                         Text(
                             when {
-                                problem -> "No connection"
-                                loading -> "Loading"
-                                past || here && time.radar.isNotEmpty() -> "Measured by radar"
+                                problem -> "No connection, trying again"
+                                loading && !here -> "Loading"
+                                here && time.radar.isNotEmpty() -> "Now, measured by radar"
+                                past -> "Measured by radar"
                                 time.note.isNotEmpty() -> "Forecast. ${time.note}"
+                                here -> "Now"
                                 else -> "Forecast"
                             },
                             color = Soft, fontSize = 13.sp, maxLines = 1,
@@ -225,7 +280,7 @@ fun MapScreen(open: Boolean, spot: Spot, weather: Weather, onClose: () -> Unit) 
                     }
                 }
                 TimeLine(time, at, weather, Modifier.padding(top = 10.dp)) { to, start ->
-                    if (start) { playing = false; page?.tell("ahead(${time.time(1f)})") }
+                    if (start) { playing = false; page.tell("ahead(${time.time(1f)})") }
                     at = to
                 }
                 if (rain) Scale(Modifier.padding(top = 8.dp))

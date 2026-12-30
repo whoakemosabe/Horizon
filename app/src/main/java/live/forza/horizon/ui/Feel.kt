@@ -9,8 +9,8 @@ import android.os.VibratorManager
 import live.forza.horizon.data.Prefs
 
 /**
- * Touch feedback made of short, sharp motor pulses, each with its own strength. A phone whose motor
- * can't do them gets Android's standard clicks. Follows the switch in Settings and Android's own.
+ * Touch feedback made only of the two shortest pulses a motor has: tick and click. No rises, no soft
+ * tails: each one starts at full force and stops at once. Follows the switch in Settings and Android's own.
  */
 object Feel {
     private var vibrator: android.os.Vibrator? = null
@@ -20,42 +20,34 @@ object Feel {
 
     fun start(context: Context) {
         val v = context.getSystemService(VibratorManager::class.java).defaultVibrator
-        fine = v.areAllPrimitivesSupported(
-            Composition.PRIMITIVE_LOW_TICK, Composition.PRIMITIVE_TICK, Composition.PRIMITIVE_CLICK, Composition.PRIMITIVE_QUICK_RISE,
-        )
+        fine = v.areAllPrimitivesSupported(Composition.PRIMITIVE_TICK, Composition.PRIMITIVE_CLICK)
         vibrator = v.takeIf { it.hasVibrator() }
     }
 
     /** One notch of a dial. [strength] 0..1 lets a row of them grow or fade. */
-    fun notch(strength: Float = .4f) = play(VibrationEffect.EFFECT_TICK, 18) {
-        addPrimitive(Composition.PRIMITIVE_LOW_TICK, (.15f + strength * .7f).coerceIn(.1f, 1f))
+    fun notch(strength: Float = .4f) = play(VibrationEffect.EFFECT_TICK, 24) {
+        addPrimitive(Composition.PRIMITIVE_TICK, (.30f + strength * .70f).coerceIn(.3f, 1f))
     }
 
-    /** A notch that matters, such as sunrise. */
-    fun mark() = play(VibrationEffect.EFFECT_CLICK, 0) { addPrimitive(Composition.PRIMITIVE_CLICK, .55f) }
+    /** A notch that matters, such as sunrise or now. */
+    fun mark() = play(VibrationEffect.EFFECT_CLICK, 0) { addPrimitive(Composition.PRIMITIVE_CLICK, .85f) }
 
     /** A button. */
-    fun tap() = play(VibrationEffect.EFFECT_TICK, 0) { addPrimitive(Composition.PRIMITIVE_TICK, .65f) }
+    fun tap() = play(VibrationEffect.EFFECT_TICK, 0) { addPrimitive(Composition.PRIMITIVE_TICK, 1f) }
 
-    /** On is two quick steps up, off is one soft step. */
-    fun switch(on: Boolean) = play(VibrationEffect.EFFECT_TICK, 0) {
+    /** On is a quick tick-click, like a real switch. Off is one tick. */
+    fun switch(on: Boolean) = play(if (on) VibrationEffect.EFFECT_CLICK else VibrationEffect.EFFECT_TICK, 0) {
         if (on) {
-            addPrimitive(Composition.PRIMITIVE_TICK, .35f)
-            addPrimitive(Composition.PRIMITIVE_CLICK, .50f, 45)
-        } else addPrimitive(Composition.PRIMITIVE_TICK, .45f)
+            addPrimitive(Composition.PRIMITIVE_TICK, .55f)
+            addPrimitive(Composition.PRIMITIVE_CLICK, .85f, 22)
+        } else addPrimitive(Composition.PRIMITIVE_TICK, .8f)
     }
 
     /** Something was picked up, or a pull went far enough. */
-    fun grab() = play(VibrationEffect.EFFECT_CLICK, 0) {
-        addPrimitive(Composition.PRIMITIVE_QUICK_RISE, .25f)
-        addPrimitive(Composition.PRIMITIVE_CLICK, .75f)
-    }
+    fun grab() = play(VibrationEffect.EFFECT_HEAVY_CLICK, 0) { addPrimitive(Composition.PRIMITIVE_CLICK, 1f) }
 
     /** A page or a card settles into place. */
-    fun land() = play(VibrationEffect.EFFECT_CLICK, 0) {
-        addPrimitive(Composition.PRIMITIVE_CLICK, .50f)
-        addPrimitive(Composition.PRIMITIVE_LOW_TICK, .30f, 60)
-    }
+    fun land() = play(VibrationEffect.EFFECT_CLICK, 0) { addPrimitive(Composition.PRIMITIVE_CLICK, .65f) }
 
     private inline fun play(plain: Int, gap: Long, build: Composition.() -> Unit) {
         val v = vibrator ?: return

@@ -3,12 +3,20 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
 <link rel="stylesheet" href="map.css">
 <style>
+  @font-face { font-family: Hanken; src: url(hanken.ttf); font-weight: 300 700 }
   html, body, #map, #wind { position: absolute; inset: 0; margin: 0; width: 100%; height: 100%; overflow: hidden; background: #0d1628 }
   #wind { pointer-events: none; background: none }
   #pin { position: absolute; left: 0; top: 0; display: none; pointer-events: none }
   #pin::after { content: ''; position: absolute; left: -8px; top: -8px; width: 10px; height: 10px; border: 3px solid #fff; border-radius: 50%; background: #2f80ff; box-shadow: 0 1px 8px rgba(0,0,0,.6) }
+  #towns { position: absolute; inset: 0; overflow: hidden; pointer-events: none; font-family: Hanken, sans-serif; color: #fff }
+  #towns div { position: absolute; left: 0; top: 0; display: grid; grid-template-columns: auto auto; align-items: center; justify-content: center; column-gap: 3px; opacity: 0; transition: opacity .22s; text-shadow: 0 0 3px #0b1224, 0 0 6px #0b1224, 0 1px 2px #0b1224 }
+  #towns .on { opacity: 1 }
+  #towns img { width: 27px; height: 27px; filter: drop-shadow(0 1px 3px rgba(8,14,28,.55)) }
+  #towns b { font-size: 16px; font-weight: 600; line-height: 1 }
+  #towns i { grid-column: 1 / 3; font-style: normal; font-size: 11.5px; font-weight: 500; line-height: 1.15; text-align: center; white-space: nowrap; color: #e3eaf8 }
 </style>
 <div id="map"></div>
 <canvas id="wind"></canvas>
 <div id="pin"></div>
+<div id="towns"></div>
 <script type="module" src="map.js"></script>

@@ -1,5 +1,5 @@
-// Reads the weather model files that Open-Meteo publishes, only the part around the view.
-import { LruBlockCache, OmDataType, OmHttpBackend } from '@openmeteo/file-reader'
+// Which weather model fits a view, and the hours of it. Reading and unpacking happens in data.js, on its own thread.
+import { recall, remember, tries } from './keep.js'
 
 const ROOT = 'https://openmeteo.s3.amazonaws.com/data_spatial/'
 const RAD = Math.PI / 180
@@ -13,24 +13,31 @@ const cone = (() => {
 const corner = cone(-25.421997, 39.670998)
 const MODELS = {
   near: {
-    id: 'dmi_harmonie_arome_europe', nx: 1906, ny: 1606, polar: true,
-    wind: ['wind_speed_10m', 'wind_direction_10m'],
+    id: 'dmi_harmonie_arome_europe', nx: 1906, ny: 1606, tail: 66000,
     cell: (lon, lat) => { const [x, y] = cone(lon, lat); return [(x - corner[0]) / 2000, (y - corner[1]) / 2000] },
   },
   world: {
-    id: 'ncep_gfs013', nx: 3072, ny: 1536,
-    wind: ['wind_u_component_10m', 'wind_v_component_10m'],
+    id: 'ncep_gfs013', nx: 3072, ny: 1536, tail: 112000,
     cell: (lon, lat) => [(lon + 180) / .1171875, (lat + 89.912125) / (179.82425 / 1535)],
   },
 }
 
 export const HOUR = 3600
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v))
-/** mm in an hour to 0..1, on the scale radar uses, so both layers get the same colors. */
-export const level = (mm) => mm < .03 ? 0 : clamp((23 + 16 * Math.log10(mm) + 10) / 70, 0, 1)
+/** The strength in the pictures of data.js, 0..255, back to mm in an hour. */
+export const mm = (c) => c < 1 ? 0 : 10 ** ((c / 255 * 70 - 33) / 16)
 
-/** The model that fits a view, and the cells to read for it. */
-export function windowFor(west, south, east, north, zoom) {
+/** A part of a model: [w] x [h] cells of [step] model cells each, starting at x0, y0. */
+export function area({ key, x0, y0, w, h, step, box }) {
+  const m = MODELS[key]
+  return {
+    key, x0, y0, w, h, step, box, name: [key, x0, y0, w, h, step].join(),
+    /** Position in the area, 0..1. */
+    at: (lon, lat) => { const [x, y] = m.cell(lon, lat); return [((x - x0 + .5) / step) / w, ((y - y0 + .5) / step) / h] },
+  }
+}
+
+export function areaFor(west, south, east, north, zoom) {
   for (const key of zoom >= 3.6 ? ['near', 'world'] : ['world']) {
     const m = MODELS[key]
     let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9
@@ -39,102 +46,67 @@ export function windowFor(west, south, east, north, zoom) {
       x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y)
     }
     const all = (x1 - x0) * (y1 - y0)
-    x0 = Math.max(0, Math.floor(x0)); y0 = Math.max(0, Math.floor(y0)); x1 = Math.min(m.nx, Math.ceil(x1)); y1 = Math.min(m.ny, Math.ceil(y1))
+    // The files are made of blocks of 32 x 32 cells, so part of a block costs as much as all of it.
+    x0 = Math.max(0, Math.floor(x0 / 32) * 32); y0 = Math.max(0, Math.floor(y0 / 32) * 32)
+    x1 = Math.min(m.nx, Math.ceil(x1 / 32) * 32); y1 = Math.min(m.ny, Math.ceil(y1 / 32) * 32)
     if (x1 - x0 < 4 || y1 - y0 < 4) continue
     // Mostly outside the near model: the world model shows more.
     if (key === 'near' && (x1 - x0) * (y1 - y0) < all * .55) continue
     // Cells much smaller than a pixel are averaged.
     const step = Math.max(1, Math.round(Math.sqrt((x1 - x0) * (y1 - y0) / 330000)))
-    const w = Math.floor((x1 - x0) / step), h = Math.floor((y1 - y0) / step)
-    return {
-      model: m, x0, y0, w, h, step, box: [west, south, east, north],
-      /** Position in the window, 0..1. */
-      at: (lon, lat) => { const [x, y] = m.cell(lon, lat); return [((x - x0 + .5) / step) / w, ((y - y0 + .5) / step) / h] },
-    }
+    return area({ key, x0, y0, w: Math.floor((x1 - x0) / step), h: Math.floor((y1 - y0) / step), step, box: [west, south, east, north] })
   }
 }
 
-const runs = new Map()
-function run(model) {
-  const old = runs.get(model.id)
+// ---------- the newest run of a model ----------
+
+const runs = {}
+export function run(key) {
+  const old = runs[key]
   if (old && Date.now() - old.at < 20 * 60000) return old.run
-  const job = (async () => {
-    const j = await (await fetch(ROOT + model.id + '/latest.json', { cache: 'no-cache' })).json()
-    const r = j.reference_time
-    return {
-      folder: `${ROOT}${model.id}/${r.slice(0, 10).replaceAll('-', '/')}/${r.slice(11, 16).replace(':', '')}Z/`,
+  const load = async () => {
+    const j = await (await tries(ROOT + MODELS[key].id + '/latest.json', { cache: 'no-cache' })).json(), r = j.reference_time
+    const v = {
+      folder: `${ROOT}${MODELS[key].id}/${r.slice(0, 10).replaceAll('-', '/')}/${r.slice(11, 16).replace(':', '')}Z/`,
       first: Date.parse(r) / 1000, last: Date.parse(j.valid_times.at(-1).replace('Z', ':00Z')) / 1000,
     }
-  })()
-  runs.set(model.id, { at: Date.now(), run: job })
-  job.catch(() => runs.delete(model.id))
+    remember('run ' + key, v)
+    return v
+  }
+  // A run from the last 45 minutes is used as it is. An older one is used when there is no connection.
+  const job = recall('run ' + key).then((k) => k && Date.now() - k.t < 45 * 60000 ? k.v : load().catch((e) => { if (k) return k.v; throw e }))
+  runs[key] = { at: Date.now(), run: job }
+  job.catch(() => delete runs[key])
   return job
 }
 
-const files = new Map()
-async function open(model, hour) {
-  const r = await run(model)
-  const t = new Date(clamp(hour, r.first, r.last) * 1000).toISOString()
-  const url = `${r.folder}${t.slice(0, 13)}00.om`
-  if (!files.has(url)) {
-    const f = new OmHttpBackend({ url }).asCachedReader(new LruBlockCache(16384, 96))
-    files.set(url, f)
-    f.catch(() => files.delete(url))
-    if (files.size > 60) files.delete(files.keys().next().value)
+// ---------- hours ----------
+
+let thread, count = 0
+const open = new Map()
+export async function startThread() {
+  const [code, wasm] = await Promise.all([fetch('data.js').then((r) => r.text()), fetch('om.wasm').then((r) => r.arrayBuffer())])
+  thread = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })), { type: 'module' })
+  thread.onmessage = ({ data }) => {
+    const o = open.get(data.id)
+    open.delete(data.id)
+    data.error ? o.no(new Error(data.error)) : o.yes(data.value)
   }
-  return files.get(url)
+  thread.postMessage({ wasm }, [wasm])
 }
 
-async function read(win, hour, name) {
-  const f = await (await open(win.model, hour)).getChildByName(name)
-  if (!f) throw new Error('no ' + name)
-  return f.read({
-    type: OmDataType.FloatArray,
-    ranges: [{ start: win.y0, end: win.y0 + win.h * win.step }, { start: win.x0, end: win.x0 + win.w * win.step }],
+/** 'rain' or 'wind' of one hour. [soon]: it is needed now, so speed matters more than data. */
+export async function hour(kind, a, t, soon) {
+  const r = await run(a.key), at = clamp(t, r.first, r.last)
+  const key = [kind, a.name, r.folder, at].join(' ')
+  const old = await recall(key)
+  if (old) return old.v
+  const url = `${r.folder}${new Date(at * 1000).toISOString().slice(0, 13)}00.om`
+  const value = await new Promise((yes, no) => {
+    open.set(++count, { yes, no })
+    const { x0, y0, w, h, step } = a
+    thread.postMessage({ id: count, kind, url, soon, tail: MODELS[a.key].tail, polar: a.key === 'near', a: { x0, y0, w, h, step } })
   })
-}
-
-function shrink(a, win, step) {
-  if (step === 1) return a
-  const wide = win.w * win.step, w = Math.floor(wide / step), h = Math.floor(win.h * win.step / step), out = new Float32Array(w * h)
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    let s = 0
-    for (let j = 0; j < step; j++) for (let i = 0; i < step; i++) s += a[(y * step + j) * wide + x * step + i]
-    out[y * w + x] = s / step / step
-  }
-  return out
-}
-
-/** Rain and snow of one hour: how strong, and which part of it is snow. */
-export async function rain(win, hour) {
-  const [all, snow] = (await Promise.all([read(win, hour, 'precipitation'), read(win, hour, 'snowfall_water_equivalent')])).map((a) => shrink(a, win, win.step))
-  const px = new Uint8Array(win.w * win.h * 2)
-  for (let i = 0; i < all.length; i++) {
-    const mm = all[i] || 0
-    px[i * 2] = level(mm) * 255
-    px[i * 2 + 1] = mm > .02 ? clamp(snow[i] / mm, 0, 1) * 255 : 0
-  }
-  // Dry cells take the kind of their wet neighbour, so the edge of snow is not drawn as rain.
-  for (let pass = 0; pass < 3; pass++) {
-    const was = px.slice()
-    for (let y = 1; y < win.h - 1; y++) for (let x = 1; x < win.w - 1; x++) {
-      const i = (y * win.w + x) * 2
-      if (was[i] || was[i + 1]) continue
-      px[i + 1] = Math.max(was[i - 1], was[i + 3], was[i + 1 - win.w * 2], was[i + 1 + win.w * 2])
-    }
-  }
-  return { px, mm: all, snow }
-}
-
-/** Wind of one hour, as speed to the east and to the north in m/s. */
-export async function wind(win, hour) {
-  const step = win.model.polar ? Math.max(3, win.step) : 1
-  const [a, b] = await Promise.all(win.model.wind.map((v) => read(win, hour, v)))
-  const wide = win.w * win.step, w = Math.floor(wide / step), h = Math.floor(win.h * win.step / step)
-  const u = new Float32Array(w * h), v = new Float32Array(w * h)
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const i = (y * step + (step >> 1)) * wide + x * step + (step >> 1), o = y * w + x
-    if (win.model.polar) { u[o] = -a[i] * Math.sin(b[i] * RAD); v[o] = -a[i] * Math.cos(b[i] * RAD) } else { u[o] = a[i]; v[o] = b[i] }
-  }
-  return { u, v, w, h }
+  remember(key, value)
+  return value
 }
