@@ -55,9 +55,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -116,7 +114,6 @@ private fun Small(text: String, modifier: Modifier = Modifier) =
 fun HoursCard(state: SkyState) {
     val w = state.weather
     val scope = rememberCoroutineScope()
-    val haptics = LocalHapticFeedback.current
     val ahead = remember { Animatable(0f) }
     LaunchedEffect(ahead.value) { state.ahead = ahead.value.coerceIn(0f, 24f) }
     val measurer = rememberTextMeasurer()
@@ -146,15 +143,19 @@ fun HoursCard(state: SkyState) {
                     var last = 0
                     fun back() = scope.launch { ahead.animateTo(0f, spring(.72f, 95f)) }
                     detectHorizontalDragGestures(
-                        onDragStart = { p -> scope.launch { ahead.animateTo(at(p.x), spring(.9f, 600f)) } },
+                        onDragStart = { p -> Feel.tap(); scope.launch { ahead.animateTo(at(p.x), spring(.9f, 600f)) } },
                         onDragEnd = { back() },
                         onDragCancel = { back() },
                     ) { change, _ ->
                         change.consume()
                         val h = at(change.position.x)
                         if (h.roundToInt() != last) {
+                            val from = state.now + last * 3600.0
                             last = h.roundToInt()
-                            haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                            val to = state.now + last * 3600.0
+                            // Sunrise and sunset click; other hours tick harder when the temperature moves faster.
+                            if ((Sun.height(state.spot, from) < 0) != (Sun.height(state.spot, to) < 0)) Feel.mark()
+                            else Feel.notch((.25f + abs(state.weather.tempAt(to, state.now) - state.weather.tempAt(from, state.now)) * .5f).coerceAtMost(.8f))
                         }
                         scope.launch { ahead.animateTo(h, spring(.9f, 900f)) }
                     }
@@ -212,10 +213,9 @@ private val Cold = Color(0xFF8FD0FF)
 fun DaysCard(w: Weather) {
     val days = w.days
     var curve by remember { mutableStateOf(false) }
-    val haptics = LocalHapticFeedback.current
     Column(Modifier.padding(18.dp, 12.dp, 18.dp, 8.dp)) {
         CardTitle(Icons.CalendarBlank, "7 days") {
-            Switcher(curve) { curve = it; haptics.performHapticFeedback(HapticFeedbackType.ContextClick) }
+            Switcher(curve) { if (curve != it) Feel.land(); curve = it }
         }
         AnimatedContent(
             curve,
@@ -244,7 +244,6 @@ private fun Switcher(right: Boolean, set: (Boolean) -> Unit) {
 private fun DaysBars(days: List<Day>) {
     val lo = days.minOf { it.low }; val hi = days.maxOf { it.high }
     var open by remember { mutableIntStateOf(-1) }
-    val haptics = LocalHapticFeedback.current
     Column(Modifier.padding(top = 6.dp)) {
         days.forEachIndexed { i, d ->
             Column(
@@ -252,7 +251,7 @@ private fun DaysBars(days: List<Day>) {
                     .animateContentSize(spring(.8f, 380f))
                     .clickable(null, null, onClickLabel = "Show details") {
                         open = if (open == i) -1 else i
-                        haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+                        Feel.tap()
                     },
             ) {
                 Row(Modifier.height(48.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {

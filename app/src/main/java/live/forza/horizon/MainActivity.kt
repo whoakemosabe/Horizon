@@ -8,6 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
+import live.forza.horizon.ui.Feel
 import live.forza.horizon.ui.HomeScreen
 import live.forza.horizon.ui.HorizonTheme
 import live.forza.horizon.update.Updater
@@ -18,6 +19,7 @@ class MainActivity : ComponentActivity() {
         val clear = SystemBarStyle.dark(Color.TRANSPARENT)
         enableEdgeToEdge(clear, clear)
         window.isNavigationBarContrastEnforced = false
+        Feel.start(this)
         setContent { HorizonTheme { HomeScreen() } }
         if (savedInstanceState == null) lifecycleScope.launch { Updater.check() }
     }

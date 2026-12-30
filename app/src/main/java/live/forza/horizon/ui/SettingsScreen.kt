@@ -61,11 +61,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
@@ -191,7 +189,7 @@ private fun MainPage(store: Store, go: (Page) -> Unit) {
         AnimatedVisibility(Prefs.alertWind) {
             Column {
                 Row { Text("Alert when gusts reach", Modifier.weight(1f), color = Soft); Text(windText(Prefs.windLimit.toFloat()), fontWeight = FontWeight.SemiBold) }
-                Slider(Prefs.windLimit.toFloat(), { Prefs.windLimit = it.roundToInt() }, valueRange = 10f..35f)
+                Slider(Prefs.windLimit.toFloat(), { val v = it.roundToInt(); if (v != Prefs.windLimit) { Prefs.windLimit = v; Feel.notch(v / 50f) } }, valueRange = 10f..35f)
             }
         }
         Toggle("Ice", Prefs.alertIce) { Prefs.alertIce = it }
@@ -253,7 +251,7 @@ private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) 
 
 @Composable
 private fun Toggle(text: String, on: Boolean, note: String? = null, set: (Boolean) -> Unit) = Row(
-    Modifier.fillMaxWidth().heightIn(min = 56.dp).toggleable(on, role = Role.Switch, onValueChange = set).padding(vertical = 6.dp),
+    Modifier.fillMaxWidth().heightIn(min = 56.dp).toggleable(on, role = Role.Switch) { set(it); Feel.switch(it) }.padding(vertical = 6.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
     Column(Modifier.weight(1f).padding(end = 12.dp)) {
@@ -286,7 +284,6 @@ private fun <T> Pick(text: String, items: List<T>, on: T, label: (T) -> String, 
 
 @Composable
 private fun <T> Segments(items: List<T>, on: T, label: (T) -> String, modifier: Modifier, set: (T) -> Unit) {
-    val haptics = LocalHapticFeedback.current
     BoxWithConstraints(modifier.background(Color.White.copy(.10f), RoundedRectangle(20.dp)).padding(3.dp)) {
         val w = maxWidth / items.size
         val x by animateDpAsState(w * items.indexOf(on).coerceAtLeast(0), spring(.68f, 420f), label = "pick")
@@ -294,8 +291,8 @@ private fun <T> Segments(items: List<T>, on: T, label: (T) -> String, modifier: 
         Row {
             for (i in items) Box(
                 Modifier.size(w, 36.dp).selectable(i == on, null, null, role = Role.RadioButton) {
+                    if (i != on) Feel.tap()
                     set(i)
-                    haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
                 },
                 Alignment.Center,
             ) { Text(label(i), fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1) }
@@ -308,7 +305,7 @@ private fun HourStep(text: String, hour: Int, set: (Int) -> Unit) = Row(Modifier
     Text(text, Modifier.weight(1f), color = Soft)
     @Composable
     fun Step(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, by: Int) = Box(
-        Modifier.size(48.dp).clip(RoundedRectangle(24.dp)).clickable(role = Role.Button) { set((hour + by).mod(24)) }, Alignment.Center,
+        Modifier.size(48.dp).clip(RoundedRectangle(24.dp)).clickable(role = Role.Button) { Feel.tap(); set((hour + by).mod(24)) }, Alignment.Center,
     ) { Icon(icon, label, Modifier.size(18.dp)) }
     Step(Icons.Minus, "$text, one hour earlier", -1)
     Box(Modifier.width(64.dp), Alignment.Center) { Text(if (Prefs.clock24) hourLabel(hour) + ":00" else hourLabel(hour), fontWeight = FontWeight.SemiBold) }
@@ -318,7 +315,6 @@ private fun HourStep(text: String, hour: Int, set: (Int) -> Unit) = Row(Modifier
 /** Drag a card by its handle to move it; switch it off to hide it. */
 @Composable
 private fun CardsPage() {
-    val haptics = LocalHapticFeedback.current
     val rowHeight = 60.dp
     val px = with(LocalDensity.current) { rowHeight.toPx() }
     var held by remember { mutableStateOf<Card?>(null) }
@@ -350,15 +346,15 @@ private fun CardsPage() {
                 Box(
                     Modifier.fillMaxHeight().width(48.dp).pointerInput(c) {
                         detectDragGestures(
-                            onDragStart = { held = c; shift = 0f; haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) },
-                            onDragEnd = { held = null }, onDragCancel = { held = null },
+                            onDragStart = { held = c; shift = 0f; Feel.grab() },
+                            onDragEnd = { held = null; Feel.land() }, onDragCancel = { held = null },
                         ) { change, d ->
                             change.consume()
                             shift += d.y
                             val by = if (shift > px * .55f) 1 else if (shift < -px * .55f) -1 else 0
                             if (by != 0 && move(c, by)) {
                                 shift -= by * px
-                                haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                Feel.notch(.7f)
                             }
                         }
                     },
@@ -367,6 +363,7 @@ private fun CardsPage() {
                 val shown = c !in Prefs.hidden
                 Row(
                     Modifier.weight(1f).fillMaxHeight().toggleable(shown, role = Role.Switch) {
+                        Feel.switch(it)
                         Prefs.hidden = if (it) Prefs.hidden - c else Prefs.hidden + c
                     },
                     verticalAlignment = Alignment.CenterVertically,

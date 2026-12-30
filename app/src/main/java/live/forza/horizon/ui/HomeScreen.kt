@@ -69,14 +69,12 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -95,6 +93,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import live.forza.horizon.data.Card
 import live.forza.horizon.data.Prefs
@@ -175,11 +174,10 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
 
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
-    val haptics = LocalHapticFeedback.current
     val band = remember {
         RubberBand(scope, { screen.value * dp * .6f }) { pull ->
-            if (pull > 90 * dp) {
-                haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+            if (pull > 99 * dp) {
+                Feel.land()
                 scope.launch { store.refresh(0) }
             }
         }
@@ -212,6 +210,19 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
             }
         }
     }
+    // Pulling down feels like stretching something: notches get stronger, then it catches.
+    LaunchedEffect(band) {
+        var step = 0
+        snapshotFlow { (band.pull / dp / 11).toInt() }.collect { now ->
+            if (now > step && now in 1..7) Feel.notch(now / 9f)
+            if (now >= 9 && step < 9) Feel.grab()
+            step = now
+        }
+    }
+    // A small notch when the header docks.
+    LaunchedEffect(scroll) {
+        snapshotFlow { scroll.value >= collapse }.drop(1).collect { Feel.notch(.35f) }
+    }
     // Never rest with the header half collapsed.
     LaunchedEffect(scroll) {
         snapshotFlow { scroll.isScrollInProgress }.collect { moving ->
@@ -237,7 +248,7 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
             state.now = System.currentTimeMillis() / 1000.0
             state.show(s, w)
             if (scroll.value > collapse) scroll.scrollTo(collapse.roundToInt())
-            haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+            Feel.land()
             slide.snapTo(dir * wide * .42f)
         } else state.show(s, w)
         slide.animateTo(0f, spring(.85f, 210f))
@@ -360,7 +371,7 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
                 Triple(Icons.MapPin, "Cities", openCities),
                 Triple(Icons.GearSix, "Settings", openSettings),
             )) Box(
-                Modifier.size(48.dp).glass(backdrop, lens = true, Capsule()).clickable(null, null, role = Role.Button, onClick = open),
+                Modifier.size(48.dp).glass(backdrop, lens = true, Capsule()).clickable(null, null, role = Role.Button) { Feel.tap(); open() },
                 Alignment.Center,
             ) { Icon(icon, label, Modifier.size(22.dp)) }
         }
