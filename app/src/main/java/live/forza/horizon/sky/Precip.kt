@@ -198,12 +198,12 @@ class Precip {
             if (c.top < 112 * dp || c.top > size.height || p.max() < .3f) continue
             val x0 = c.left + 18 * dp; val x1 = c.right - 18 * dp
             fun x(i: Int) = x0 + (x1 - x0) * i / (BINS - 1)
-            fun y(i: Int) = c.top - p[i] * dp * min(1f, min(i, BINS - 1 - i) / 4f)
+            fun y(i: Int) = c.top - p[i] * dp * min(1f, min(i, BINS - 1 - i) / 7f)
             path.rewind()
-            path.moveTo(x0, c.top + 1.5f * dp)
+            path.moveTo(x0, c.top)
             path.lineTo(x(0), y(0))
             for (i in 0 until BINS - 1) path.quadraticTo(x(i), y(i), (x(i) + x(i + 1)) / 2, (y(i) + y(i + 1)) / 2)
-            path.lineTo(x1, c.top + 1.5f * dp)
+            path.lineTo(x1, c.top)
             path.close()
             drawPath(path, Color(0xFFF3F8FF), alpha = smooth(112f, 150f, c.top / dp))
         }

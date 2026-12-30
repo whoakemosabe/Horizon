@@ -79,7 +79,7 @@ import live.forza.horizon.data.Sky
 import live.forza.horizon.data.Sun
 import live.forza.horizon.data.Weather
 import live.forza.horizon.data.clock
-import live.forza.horizon.data.compassName
+import live.forza.horizon.data.compassShort
 import live.forza.horizon.data.degrees
 import live.forza.horizon.data.distanceNumber
 import live.forza.horizon.data.hourLabel
@@ -189,11 +189,18 @@ fun HoursCard(state: SkyState) {
     }
 }
 
+/** A smooth line through every point that never swings past them. */
 private fun smoothPath(p: List<Offset>, path: Path = Path(), start: Boolean = true): Path {
     if (start) path.moveTo(p[0].x, p[0].y) else path.lineTo(p[0].x, p[0].y)
+    val slope = List(p.size - 1) { (p[it + 1].y - p[it].y) / (p[it + 1].x - p[it].x) }
+    fun tangent(i: Int): Float {
+        val a = slope.getOrElse(i - 1) { slope.first() }
+        val b = slope.getOrElse(i) { slope.last() }
+        return if (a * b <= 0) 0f else 2 * a * b / (a + b)
+    }
     for (i in 1 until p.size) {
-        val m = (p[i - 1].x + p[i].x) / 2
-        path.cubicTo(m, p[i - 1].y, m, p[i].y, p[i].x, p[i].y)
+        val d = (p[i].x - p[i - 1].x) / 3
+        path.cubicTo(p[i - 1].x + d, p[i - 1].y + tangent(i - 1) * d, p[i].x - d, p[i].y - tangent(i) * d, p[i].x, p[i].y)
     }
     return path
 }
@@ -366,7 +373,7 @@ fun WindCard(state: SkyState) = Box(Modifier.fillMaxSize()) {
     Column(Pad) {
         CardTitle(Icons.Wind, "Wind")
         Big(windNumber(w.wind), Prefs.wind.label)
-        Small("Gusts ${windNumber(w.gust)}\nFrom ${compassName(w.windFrom)}")
+        Small("Gusts ${windNumber(w.gust)}\nFrom ${compassShort(w.windFrom)}")
     }
     Canvas(Modifier.align(Alignment.BottomEnd).padding(12.dp).size(82.dp)) {
         state.tick
@@ -562,8 +569,7 @@ private fun tips(state: SkyState): List<Triple<ImageVector, String, String>> {
             else -> "Wear light clothes"
         }
         add(Triple(Icons.TShirt, wear, "It feels like $feels"))
-        val calm = w.wind < 8
-        add(Triple(Icons.Wind, if (calm) "Good time for a walk" else "Expect strong wind", "Wind is ${windText(w.wind)}"))
+        add(Triple(Icons.Wind, if (w.wind < 8) "Good time for a walk" else if (w.wind < 14) "It is windy" else "Expect strong wind", "Wind is ${windText(w.wind)}"))
     }.take(3)
 }
 

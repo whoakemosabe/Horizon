@@ -105,7 +105,7 @@ class SkyState(spot: Spot, weather: Weather) {
         white += (weather.white(time) - white) * k
         drift = (drift + dt * (1.2f + windNow * .6f)) % 2560
         val (up, side) = Moon.at(spot, time)
-        moon = Triple(.06f + (side / 1.6f).coerceIn(-1.4f, 1.4f) * .10f, .15f + up.coerceIn(0f, 1f) * .16f, smooth(-.02f, .08f, up))
+        moon = Triple(.125f + (side / 1.6f).coerceIn(-1.4f, 1.4f) * .045f, .15f + up.coerceIn(0f, 1f) * .16f, smooth(-.02f, .08f, up))
 
         flash *= exp(-dt * 5.5f)
         if (storm > .6f && !calm) {

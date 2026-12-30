@@ -226,7 +226,7 @@ object Sun {
         return (sign(s) * sqrt(abs(s)).pow(1.6) * .85).toFloat().coerceIn(-.5f, .75f)
     }
 
-    fun x(spot: Spot, time: Double): Float = (-.06 + (at(spot, time).second / 1.6).coerceIn(-1.4, 1.4) * .11).toFloat()
+    fun x(spot: Spot, time: Double): Float = (.025 + (at(spot, time).second / 1.6).coerceIn(-1.4, 1.4) * .11).toFloat()
 }
 
 /** Where the moon is and how much of it is lit. Good to about a degree, which is plenty for a picture. */
@@ -256,3 +256,4 @@ object Moon {
 
 private val compass = listOf("north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest")
 fun compassName(deg: Float): String = compass[(deg / 45).roundToInt().mod(8)]
+fun compassShort(deg: Float): String = listOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")[(deg / 45).roundToInt().mod(8)]

@@ -58,7 +58,10 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -409,6 +412,15 @@ half4 main(float2 p) {
 private fun Hero(state: SkyState, progress: () -> Float, scroll: () -> Float, pull: () -> Float) {
     val glow = TextStyle(shadow = Shadow(Color.Black.copy(.3f), blurRadius = 28f))
     val origin = TransformOrigin(0f, 0f)
+    // A soft shade behind the small lines, so they stay readable over snow and bright cloud.
+    Spacer(
+        Modifier.fillMaxWidth().height(420.dp).graphicsLayer { alpha = 1 - smooth(.1f, .7f, progress()) }.drawBehind {
+            scale(1f, .52f, Offset(0f, 285.dp.toPx())) {
+                val c = Offset(70.dp.toPx(), 285.dp.toPx())
+                drawCircle(Brush.radialGradient(listOf(Color(0x8A060B18), Color(0x5C060B18), Color.Transparent), c, 215.dp.toPx()), 215.dp.toPx(), c)
+            }
+        },
+    )
     var width by remember { mutableStateOf(0) }
     val temp by remember(state) { derivedStateOf { degrees(state.weather.tempAt(state.time, state.now)) } }
     val dp = LocalDensity.current.density
@@ -467,7 +479,7 @@ private fun Hero(state: SkyState, progress: () -> Float, scroll: () -> Float, pu
             translationY = (265 + i * 25 + pull() / dp * (.40f + i * .04f)) * dp - scroll() * .5f
             alpha = 1 - smooth(0f, .45f, progress())
         },
-        color = Soft, style = glow,
+        color = Color.White.copy(.93f), fontWeight = FontWeight.Medium, style = glow,
     )
 }
 

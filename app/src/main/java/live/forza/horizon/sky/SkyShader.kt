@@ -78,7 +78,7 @@ float3 withClouds(float3 c,float x,float y,float2 su){
  float4 v=clouds(uv);float a=max(0.,(v.b-.035)/.965);float full=smoothstep(.72,.95,cl);
  v.rg=mix(v.rg,mix(float2(.42),v.rg,smoothstep(.15,.95,v.b)),full);a=mix(a,1.,smoothstep(.80,.97,cl)*.94);
  if(a<=0.)return c;
- float side=smoothstep(-.20,.10,su.x);float L=mix(v.r,v.g,side);
+ float side=smoothstep(-.13,.18,su.x);float L=mix(v.r,v.g,side);
  float3 sc=sunCol();float up=smoothstep(-.12,.10,E);float ds=length(float2(x,y)-su);
  float3 amb=mix(mix(float3(.0055,.0085,.016),float3(.055,.055,.095),smoothstep(-.25,-.03,E)),float3(.27,.33,.43),day);
  float3 lit=sc*L*up*mix(.62,1.02,day)*(1.+dusk*.5)+float3(.028,.036,.052)*v.g*(1.-up);
@@ -96,7 +96,9 @@ float3 discs(float3 c,float x,float y,float2 su){
  if(nt>.01){float v=(1.-cover()*.96)*nt*mo.z;c+=float3(.045,.058,.085)*v*exp(-max(r-1.,0.)*.9)*(.35+.65*abs(cos(phase*3.1416)))*(1.-.6*abs(phase-.5)*0.);
   if(r<1.06){float z=sqrt(max(0.,1.-min(r,1.)*min(r,1.)));float an=phase*6.2832;float l=dot(float3(mp.x,mp.y,z),float3(sin(an),0.,-cos(an)));
    float3 m=moon.eval(float2(mp.x*.49+.5,.5-mp.y*.49)*384.).rgb;
-   float3 s=pow(m,float3(1.6))*float3(1.12,1.06,.95)*(smoothstep(-.03,.22,l)*.95+.010);c=mix(c,s,smoothstep(1.04,.98,r)*v);}}
+   float3 s=pow(m,float3(1.6))*float3(1.12,1.06,.95)*smoothstep(-.03,.22,l);
+   // the dark side only hides the stars; the sky in front of it stays
+   float disc=smoothstep(1.04,.98,r)*v;c=mix(c,min(c,mix(hor(),zen(),.6)*1.05),disc*.30);c=mix(c,s+c*.25,disc*smoothstep(-.03,.10,l));}}
  return c;}
 // light on the ground from the sky above it
 float3 ground(float3 c,float2 px,float x,float2 su,float below){
@@ -108,7 +110,7 @@ float3 ground(float3 c,float2 px,float x,float2 su,float below){
  float3 L=litL.eval(uv).rgb,Q=litR.eval(uv).rgb;L=L*L*1.4;Q=Q*Q*1.4;
  float edge=mix(.86,.30,sn);float snow=sn>.01?smoothstep(edge,edge+.11,I.r+(ns(uv*.09)-.5)*.10)*smoothstep(0.,.15,sn):0.;
  al=mix(al*mix(1.,.55,wet),float3(.80,.84,.90),snow);
- float side=smoothstep(-.20,.10,su.x),hi=smoothstep(.03,.34,E),up=smoothstep(-.035,.05,E);
+ float side=smoothstep(-.13,.18,su.x),hi=smoothstep(.03,.34,E),up=smoothstep(-.035,.05,E);
  float sun=mix(mix(L.r,Q.r,side),mix(L.g,Q.g,side),hi);
  float3 sc=sunCol();float open=1.-cover()*.93;
  float3 amb=mix(mix(float3(.012,.017,.030),float3(.09,.09,.15),smoothstep(-.25,-.03,E)),float3(.34,.42,.56),day)+cover()*day*float3(.10,.09,.05);
@@ -137,7 +139,7 @@ half4 main(float2 at){
  if(wet>.02){float2 p=at/R.y;float3 a=drops(p,34.,T,wet*.42),b=drops(p+.37,64.,T*.6,wet*.45);
   float3 k=abs(a.x)+abs(a.y)>0.?a:b;px+=k.xy*R.y*2.2;rim=k.z;}
  float x=(px.x-R.x*.5)/R.y,y=HZ-px.y/R.y+scroll*.05;
- float2 su=float2(sx,E*.40+.105*smoothstep(-.02,.07,E));
+ float2 su=float2(sx,E*.40+.140*smoothstep(-.02,.07,E));
  bool w=y<0.;float3 c;
  if(!w){
   c=sky(x,y,su,0.);c=discs(c,x,y,su);c=withClouds(c,x,y,su);
