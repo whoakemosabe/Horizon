@@ -109,6 +109,9 @@ class Store private constructor(val context: Context) {
 
     val canLocate get() = context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
+    /** Android gives this only when the user picks "Allow all the time". */
+    val canFollow get() = canLocate && context.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+
     /** Finds the phone, then gets the weather for every place that is older than [olderThan] minutes. */
     suspend fun refresh(olderThan: Int, locate: Boolean = true, only: Spot? = null) {
         if (loading) return
@@ -119,7 +122,8 @@ class Store private constructor(val context: Context) {
             val now = System.currentTimeMillis()
             coroutineScope {
                 launch { loadWarnings() }
-                for (s in only?.let(::listOf) ?: spots.toList()) {
+                // The phone can have moved just now, and then the place has new coordinates.
+                for (s in only?.let { o -> listOf(spots.firstOrNull { it.id == o.id } ?: o) } ?: spots.toList()) {
                     val old = weather[s.id]
                     if (old == null || now - old.fetched > olderThan * 60_000L) launch { load(s) }
                 }
@@ -271,6 +275,15 @@ class Store private constructor(val context: Context) {
         val at = spots.indexOf(s)
         spots.remove(s)
         if (index >= at && index > 0) index--
+        save()
+    }
+
+    /** Moves a place in the list. The one on the screen stays the same. */
+    fun move(from: Int, to: Int) {
+        if (from !in spots.indices || to !in spots.indices || from == to) return
+        val shown = spot
+        spots.add(to, spots.removeAt(from))
+        index = spots.indexOf(shown).coerceAtLeast(0)
         save()
     }
 

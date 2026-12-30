@@ -188,7 +188,8 @@ class RefreshJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         work = CoroutineScope(Dispatchers.Main).launch {
             val store = Store.get(this@RefreshJob)
-            store.refresh(Prefs.minutes - 5, locate = false, only = Notifier.spot(store))
+            val spot = Notifier.spot(store)
+            store.refresh(Prefs.minutes - 5, locate = Prefs.follow && spot?.isHere == true && store.canFollow, only = spot)
             Alerts.check(store)
             Brief.send(store)
             Updater.look(store.context)

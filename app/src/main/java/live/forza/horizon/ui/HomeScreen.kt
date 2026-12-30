@@ -95,6 +95,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import live.forza.horizon.Crash
 import live.forza.horizon.data.Card
 import live.forza.horizon.data.Prefs
 import live.forza.horizon.data.Store
@@ -347,17 +348,18 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
                         .copyTo(sharing.card) { sharing.taking == id }
                         .glass(backdrop, lens = true)
                         // Warnings and updates are not for sharing.
-                        .then(if (id == 0 || id >= 100) Modifier else Modifier.holdToShare(sharing, id))
+                        .then(if (id <= 0 || id >= 100) Modifier else Modifier.holdToShare(sharing, id))
                         .then(if (onClick == null) Modifier else Modifier.clickable(null, null, onClickLabel = "Open", role = Role.Button) { Feel.tap(); onClick() }),
                 ) {
                     content()
-                    ShareButton(sharing, id, Modifier.align(Alignment.Center)) { Feel.tap(); scope.launch { sharing.send(context, id, state) } }
+                    ShareButton(sharing, id, Modifier.align(Alignment.Center)) { Feel.tap(); scope.launch { sharing.send(context, id, state, credit(Card.entries.getOrNull(id - 1), state)) } }
                 }
             }
 
             store.warningsAt(state.spot, state.now).forEach { w ->
                 key(w.id) { Glass(100 + w.id.hashCode().mod(1000), 0) { WarningCard(w, state.now, state.weather.offset) } }
             }
+            if (Crash.report != null) Glass(-1, 0) { CrashCard() }
             val update = Updater.state
             if (update.release != null) Glass(0, 0, onClick = Updater::show) { UpdateCard(update) }
             rows.forEachIndexed { row, cards ->
@@ -540,6 +542,20 @@ private fun RollingNumber(text: String, weight: FontWeight) = Row {
                 },
                 label = "digit",
             ) { Text("$it", fontSize = 150.sp, lineHeight = 170.sp, letterSpacing = (-5).sp, fontWeight = weight, softWrap = false) }
+        }
+    }
+}
+
+/** Asks once, after the app closed by itself. */
+@Composable
+private fun CrashCard() {
+    val context = LocalContext.current
+    Column(Modifier.padding(18.dp, 16.dp)) {
+        Text("Horizon closed by itself", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        Text("A report helps to fix it. It has the error, the version and the phone model, but not where you are.", Modifier.padding(top = 4.dp), fontSize = 15.sp, lineHeight = 20.sp)
+        Row(Modifier.padding(top = 12.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+            Pill("Send report") { Feel.tap(); Crash.send(context) }
+            Text("No", Modifier.clickable(role = Role.Button) { Feel.tap(); Crash.drop(context) }.padding(20.dp, 12.dp), fontWeight = FontWeight.SemiBold)
         }
     }
 }

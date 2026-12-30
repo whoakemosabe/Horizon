@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -32,6 +33,8 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -42,7 +45,13 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -50,6 +59,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.kyant.shapes.RoundedRectangle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -75,6 +85,10 @@ fun CitiesPanel(store: Store, scope: CoroutineScope, onPick: (Int) -> Unit, onCl
     var found by remember { mutableStateOf<List<Spot>?>(null) }
     var failed by remember { mutableStateOf(false) }
     var removed by remember { mutableStateOf<Pair<Spot, Int>?>(null) }
+    var editing by remember { mutableStateOf(false) }
+    var held by remember { mutableStateOf<String?>(null) }
+    var shift by remember { mutableFloatStateOf(0f) }
+    val step = with(LocalDensity.current) { 102.dp.toPx() } // a row and the gap
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) scope.launch { store.refresh(15) }
     }
@@ -101,7 +115,14 @@ fun CitiesPanel(store: Store, scope: CoroutineScope, onPick: (Int) -> Unit, onCl
             Modifier.fillMaxHeight(.86f).imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 20.dp),
             Arrangement.spacedBy(8.dp),
         ) {
-            Text("Cities", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Cities", Modifier.weight(1f), fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+                if (store.spots.any { !it.isHere } && found == null) Text(
+                    if (editing) "Done" else "Edit",
+                    Modifier.clip(RoundedRectangle(24.dp)).clickable(role = Role.Button) { Feel.tap(); editing = !editing }.padding(18.dp, 13.dp),
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
             Row(
                 Modifier.fillMaxWidth().height(52.dp).background(Color.White.copy(.09f), RoundedRectangle(20.dp)).padding(horizontal = 16.dp),
                 Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
@@ -144,7 +165,38 @@ fun CitiesPanel(store: Store, scope: CoroutineScope, onPick: (Int) -> Unit, onCl
                         Text("Use my location", fontWeight = FontWeight.SemiBold)
                     }
                     store.spots.forEachIndexed { i, s ->
-                        CityRow(s, store.weather[s.id], store.warningsAt(s, System.currentTimeMillis() / 1000.0).firstOrNull(), i == store.index, { onPick(i); onClose() }, { removed = s to i; store.remove(s) })
+                        key(s.id) {
+                            val lifted = held == s.id
+                            CityRow(
+                                s, store.weather[s.id], store.warningsAt(s, System.currentTimeMillis() / 1000.0).firstOrNull(), i == store.index, editing,
+                                Modifier.zIndex(if (lifted) 1f else 0f).graphicsLayer {
+                                    translationY = if (lifted) shift else 0f
+                                    scaleX = if (lifted) 1.03f else 1f
+                                    scaleY = scaleX
+                                }.semantics {
+                                    if (editing) customActions = listOf(
+                                        CustomAccessibilityAction("Move up") { store.move(i, i - 1); true }, CustomAccessibilityAction("Move down") { store.move(i, i + 1); true },
+                                    )
+                                },
+                                Modifier.pointerInput(s.id) {
+                                    detectDragGestures(
+                                        onDragStart = { held = s.id; shift = 0f; Feel.grab() },
+                                        onDragEnd = { held = null; Feel.land() }, onDragCancel = { held = null },
+                                    ) { change, d ->
+                                        change.consume()
+                                        shift += d.y
+                                        val at = store.spots.indexOfFirst { it.id == s.id }
+                                        val by = if (shift > step * .55f) 1 else if (shift < -step * .55f) -1 else 0
+                                        if (by != 0 && at + by in store.spots.indices) {
+                                            store.move(at, at + by)
+                                            shift -= by * step
+                                            Feel.notch(.7f)
+                                        }
+                                    }
+                                },
+                                { onPick(i); onClose() }, { removed = s to i; store.remove(s) },
+                            )
+                        }
                     }
                     removed?.let { (s, at) ->
                         Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -159,7 +211,7 @@ fun CitiesPanel(store: Store, scope: CoroutineScope, onPick: (Int) -> Unit, onCl
 }
 
 @Composable
-private fun CityRow(s: Spot, w: Weather?, warning: Warning?, on: Boolean, pick: () -> Unit, remove: () -> Unit) {
+private fun CityRow(s: Spot, w: Weather?, warning: Warning?, on: Boolean, editing: Boolean, modifier: Modifier, handle: Modifier, pick: () -> Unit, remove: () -> Unit) {
     val now = remember(w) { System.currentTimeMillis() / 1000.0 }
     val height = Sun.height(s, now)
     val wet = w != null && Sky.of(w.code) !in listOf(Sky.Clear, Sky.Cloudy)
@@ -171,9 +223,9 @@ private fun CityRow(s: Spot, w: Weather?, warning: Warning?, on: Boolean, pick: 
     }
     val shape = RoundedRectangle(24.dp)
     BoxWithConstraints(
-        Modifier.fillMaxWidth().height(94.dp).clip(shape).background(Brush.horizontalGradient(colors))
+        modifier.fillMaxWidth().height(94.dp).clip(shape).background(Brush.horizontalGradient(colors))
             .then(if (on) Modifier.border(2.dp, Color.White, shape) else Modifier)
-            .clickable(role = Role.Button, onClick = pick),
+            .clickable(enabled = !editing, role = Role.Button, onClick = pick),
     ) {
         // The same scene as on the first page, drawn once. The row is a window on the top of the mountain.
         if (w != null) {
@@ -184,7 +236,7 @@ private fun CityRow(s: Spot, w: Weather?, warning: Warning?, on: Boolean, pick: 
             }
             Box(Modifier.matchParentSize().background(Brush.horizontalGradient(listOf(Color(0xA80A1428), Color(0x380A1428), Color(0x700A1428)))))
         }
-        Row(Modifier.fillMaxSize().padding(start = 18.dp, end = if (s.isHere) 18.dp else 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxSize().padding(start = 18.dp, end = if (editing) 6.dp else 18.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(s.name, Modifier.weight(1f, fill = false), fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -199,14 +251,15 @@ private fun CityRow(s: Spot, w: Weather?, warning: Warning?, on: Boolean, pick: 
                     )
                 }
             }
-            if (w != null) Column(Modifier.padding(start = 10.dp), horizontalAlignment = Alignment.End) {
+            if (w != null && !editing) Column(Modifier.padding(start = 10.dp), horizontalAlignment = Alignment.End) {
                 Text(degrees(w.temp), fontSize = 34.sp, lineHeight = 38.sp, fontWeight = FontWeight.Light)
                 val today = w.days.first()
                 Text("${degrees(today.high)} / ${degrees(today.low)}", fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
-            if (!s.isHere) Box(Modifier.size(48.dp).clickable(role = Role.Button, onClick = remove), Alignment.Center) {
-                Icon(Icons.Plus, "Remove ${s.name}", Modifier.size(18.dp).rotate(45f), tint = Soft)
+            if (editing && !s.isHere) Box(Modifier.size(48.dp).clickable(role = Role.Button, onClick = remove), Alignment.Center) {
+                Icon(Icons.Plus, "Remove ${s.name}", Modifier.size(18.dp).rotate(45f), tint = Color.White)
             }
+            if (editing) Box(handle.size(48.dp), Alignment.Center) { Icon(Icons.DotsSixVertical, "Move ${s.name}", Modifier.size(24.dp)) }
         }
     }
 }

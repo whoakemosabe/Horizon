@@ -249,4 +249,9 @@ class HorizonTest {
         assertTrue(lines.toString(), lines.first().contains("it can feel like"))
         assertTrue(Brief.write(w, midnight + 20 * 3600.0, evening = true)!!.first.startsWith("Tomorrow "))
     }
+
+    @Test fun `a report never holds a place`() {
+        val text = Crash.clean("java.io.IOException: https://a/b?latitude=63.98&longitude=-22.55&x=1 and ?lat=1.5&lon=-2.5")
+        assertEquals("java.io.IOException: https://a/b?latitude=x&longitude=x&x=1 and ?lat=x&lon=x", text)
+    }
 }

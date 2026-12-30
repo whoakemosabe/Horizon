@@ -68,6 +68,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import live.forza.horizon.R
+import live.forza.horizon.data.Card
 import live.forza.horizon.data.Prefs
 import live.forza.horizon.data.Sun
 import live.forza.horizon.data.codeLabel
@@ -89,7 +90,7 @@ class Sharing(val sky: GraphicsLayer, val card: GraphicsLayer, private val densi
         offered = id
     }
 
-    suspend fun send(context: Context, id: Int, state: SkyState) {
+    suspend fun send(context: Context, id: Int, state: SkyState, credit: String) {
         if (taking != null) return
         offered = null
         taking = id
@@ -103,7 +104,7 @@ class Sharing(val sky: GraphicsLayer, val card: GraphicsLayer, private val densi
             val card = card.toImageBitmap().asAndroidBitmap()
             taking = null
             val file = withContext(Dispatchers.Default) {
-                val out = picture(context, sky.copy(Bitmap.Config.ARGB_8888, false), card.copy(Bitmap.Config.ARGB_8888, false), state)
+                val out = picture(context, sky.copy(Bitmap.Config.ARGB_8888, false), card.copy(Bitmap.Config.ARGB_8888, false), state, credit)
                 File(context.cacheDir, "share/horizon.png").also { f ->
                     f.parentFile?.mkdirs()
                     f.outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -182,8 +183,16 @@ fun ShareButton(sharing: Sharing, id: Int, modifier: Modifier, send: () -> Unit)
     }
 }
 
+/** Everyone whose data is in the picture of a card. */
+fun credit(card: Card?, state: SkyState): String = "Horizon. Data: " + buildList {
+    add("Open-Meteo")
+    if (state.weather.measured != null) add("Icelandic Met Office")
+    if (card == Card.Map) { add("DMI"); add("OpenFreeMap"); add("\u00A9 OpenStreetMap") }
+    if (card == Card.Aurora) { add("Ljós"); add("NOAA") }
+}.joinToString()
+
 /** The scene with the place and the temperature, and the card below. */
-private fun picture(c: Context, sky: Bitmap, card: Bitmap, state: SkyState): Bitmap {
+private fun picture(c: Context, sky: Bitmap, card: Bitmap, state: SkyState, credit: String): Bitmap {
     val wide = 1080f
     val side = 48f
     val scale = (wide - 2 * side) / card.width
@@ -220,6 +229,8 @@ private fun picture(c: Context, sky: Bitmap, card: Bitmap, state: SkyState): Bit
     val x = (wide - card.width * k) / 2
     val y = high - 100 - cardHigh
     canvas.drawBitmap(card, null, RectF(x, y, x + card.width * k, y + cardHigh), paint)
-    write("Horizon, weather data by Open-Meteo", 60f, high - 40, 26f, 500, 190)
+    // One line, however many there are.
+    paint.textSize = 26f
+    write(credit, 60f, high - 40, 26f * ((wide - 120) / paint.measureText(credit)).coerceAtMost(1f), 500, 200)
     return out
 }

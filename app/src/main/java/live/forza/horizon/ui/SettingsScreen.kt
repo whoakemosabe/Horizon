@@ -151,6 +151,8 @@ private fun MainPage(store: Store, go: (Page) -> Unit) {
             Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
         )
     }
+    var follows by remember { mutableStateOf(store.canFollow) }
+    val all = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { follows = store.canFollow; if (!follows) Prefs.follow = false }
     // Any change to the notification or alerts takes effect at once.
     LaunchedEffect(
         Prefs.status, Prefs.place, Prefs.minutes, Prefs.anyAlert, Prefs.brief, Prefs.briefAt, Prefs.temp, Prefs.wind, Prefs.clock24,
@@ -182,6 +184,12 @@ private fun MainPage(store: Store, go: (Page) -> Unit) {
                 Text(if (s.id == Spot.HERE) "My location" else s.name, Modifier.weight(1f))
                 if (s.id == chosen) Icon(Icons.Check, null, Modifier.size(20.dp))
             }
+        }
+        if (Notifier.spot(store)?.isHere == true) Toggle(
+            "Follow my location", Prefs.follow && follows, "Also when the app is closed. Choose \"Allow all the time\" when Android asks",
+        ) { on ->
+            Prefs.follow = on
+            if (on && !store.canFollow) all.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
         }
         Toggle("Daily summary", Prefs.brief, "One notification with the day ahead. In the evening it tells about tomorrow") {
             Prefs.brief = it

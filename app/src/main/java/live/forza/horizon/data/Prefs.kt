@@ -57,6 +57,8 @@ object Prefs {
 
     var status by flag("s_status", true)
     var place by Saved("s_place", Spot.HERE, { it }, { it })
+    /** Look up the location in the background too, so that the notification moves along. */
+    var follow by flag("s_follow", false)
     var minutes by number("s_minutes", 30)
 
     /** The summary once a day. Off until it is asked for. */
