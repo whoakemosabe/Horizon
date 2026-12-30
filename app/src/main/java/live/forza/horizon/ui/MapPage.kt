@@ -1,0 +1,88 @@
+package live.forza.horizon.ui
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import live.forza.horizon.data.Prefs
+import live.forza.horizon.data.Spot
+import org.json.JSONObject
+
+/**
+ * The map itself is a small web page inside the app (source in /map): MapLibre with our own rain and wind
+ * layers. It is served from the app's files and can't open anything else. [hear] gets its messages.
+ */
+@SuppressLint("SetJavaScriptEnabled", "ViewConstructor")
+class MapPage(context: Context, spot: Spot, zoom: Double, still: Boolean, private val hear: (JSONObject) -> Unit) : WebView(context) {
+    private val main = Handler(Looper.getMainLooper())
+    private var gone = false
+
+    init {
+        setBackgroundColor(0xFF0D1628.toInt())
+        isVerticalScrollBarEnabled = false
+        isHorizontalScrollBarEnabled = false
+        overScrollMode = OVER_SCROLL_NEVER
+        settings.javaScriptEnabled = true
+        settings.allowFileAccess = false
+        settings.allowContentAccess = false
+        val start = JSONObject().put("lat", spot.lat).put("lon", spot.lon).put("zoom", zoom).put("still", still).put("calm", Prefs.calm)
+        addJavascriptInterface(
+            object {
+                @JavascriptInterface
+                fun post(message: String) {
+                    val m = runCatching { JSONObject(message) }.getOrNull() ?: return
+                    main.post {
+                        if (gone) return@post
+                        if (m.optString("what") == "hello") tell("start($start)") else hear(m)
+                    }
+                }
+            },
+            "App",
+        )
+        webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                if (request.url.host != HOST) return null
+                val name = request.url.path.orEmpty().trimStart('/')
+                val type = when (name.substringAfterLast('.')) {
+                    "html" -> "text/html"
+                    "js" -> "text/javascript"
+                    "css" -> "text/css"
+                    "wasm" -> "application/wasm"
+                    else -> "application/octet-stream"
+                }
+                return runCatching { WebResourceResponse(type, if (type.startsWith("text")) "utf-8" else null, context.assets.open("map/$name")) }
+                    .getOrElse { WebResourceResponse("text/plain", "utf-8", 404, "Not found", emptyMap(), "".byteInputStream()) }
+            }
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                if (!gone) hear(JSONObject().put("what", "problem"))
+                close()
+                return true
+            }
+        }
+        loadUrl("https://$HOST/index.html")
+    }
+
+    /** Calls one of the functions of H on the page. */
+    fun tell(call: String) {
+        if (!gone) evaluateJavascript("H.$call", null)
+    }
+
+    fun close() {
+        if (gone) return
+        gone = true
+        (parent as? android.view.ViewGroup)?.removeView(this)
+        destroy()
+    }
+
+    private companion object {
+        const val HOST = "appassets.androidplatform.net" // reserved by Google for pages inside apps
+    }
+}

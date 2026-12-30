@@ -1,7 +1,7 @@
 package live.forza.horizon.data
 
-import androidx.compose.ui.graphics.vector.ImageVector
-import live.forza.horizon.ui.Icons
+import androidx.annotation.DrawableRes
+import live.forza.horizon.R
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.PI
@@ -28,16 +28,6 @@ enum class Sky(val label: String, val look: Look) {
     Fog("Fog", Look(.92f, fog = 1f)),
     Thunder("Thunder", Look(.95f, rain = 1.3f, fog = .2f, storm = 1f)),
     Aurora("Aurora", Look(.10f, aurora = 1f));
-
-    fun icon(night: Boolean, overcast: Boolean = false): ImageVector = when (this) {
-        Clear -> if (night) Icons.MoonStars else Icons.Sun
-        Aurora -> Icons.MoonStars
-        Cloudy -> if (overcast) Icons.Cloud else if (night) Icons.CloudMoon else Icons.CloudSun
-        Rain -> Icons.CloudRain
-        Snow -> Icons.CloudSnow
-        Fog -> Icons.CloudFog
-        Thunder -> Icons.CloudLightning
-    }
 
     companion object {
         /** WMO weather codes, as Open-Meteo sends them. */
@@ -78,6 +68,25 @@ fun codeLabel(code: Int, night: Boolean): String = when (code) {
     else -> "Cloudy"
 }
 
+/** The picture for a WMO weather code. */
+@DrawableRes
+fun codeIcon(code: Int, night: Boolean): Int = when (code) {
+    0, 1 -> if (night) R.drawable.w_moon else R.drawable.w_sun
+    2 -> if (night) R.drawable.w_moon_cloud else R.drawable.w_sun_cloud
+    45, 48 -> R.drawable.w_fog
+    51, 53, 55 -> R.drawable.w_drizzle
+    56, 57, 66, 67 -> R.drawable.w_sleet
+    61, 63 -> R.drawable.w_rain
+    65, 82 -> R.drawable.w_rain_heavy
+    71, 73, 77 -> R.drawable.w_snow
+    75 -> R.drawable.w_snow_heavy
+    80, 81 -> if (night) R.drawable.w_showers_night else R.drawable.w_showers_day
+    85, 86 -> if (night) R.drawable.w_snow_showers_night else R.drawable.w_snow_showers_day
+    95 -> R.drawable.w_thunder
+    96, 99 -> R.drawable.w_hail
+    else -> R.drawable.w_cloud
+}
+
 /** A saved place. The first one, "here", follows the phone. */
 data class Spot(val id: String, val name: String, val lat: Double, val lon: Double, val region: String = "") {
     val isHere get() = id == HERE
@@ -110,6 +119,17 @@ class Weather(
         next.firstOrNull { it.gust >= Prefs.windLimit }?.let { h -> return "Strong wind ${at(h)}, gusts to ${windText(next.maxOf { it.gust })}" }
         next.firstOrNull { it.temp < 1 }?.let { return "Ice is possible ${at(it)}" }
         return null
+    }
+
+    /** One line about rain and snow in the next 12 hours. */
+    fun outlook(now: Double): String {
+        val next = hours.filter { it.time > now - 1800 && it.time < now + 12 * 3600 }
+        fun wet(h: Hour) = h.mm >= .1f && Sky.of(h.code) in listOf(Sky.Rain, Sky.Snow, Sky.Thunder)
+        val first = next.firstOrNull(::wet) ?: return "Dry for the next 12 hours"
+        val kind = if (Sky.of(first.code) == Sky.Snow) "Snow" else "Rain"
+        if (first !== next.first()) return "$kind from ${clock(first.time.toDouble(), offset)}"
+        val end = next.firstOrNull { !wet(it) } ?: return "$kind for the next 12 hours"
+        return "$kind until ${clock(end.time.toDouble(), offset)}"
     }
 
     /** Hourly forecast, bent so that the curve starts at the temperature measured now. */

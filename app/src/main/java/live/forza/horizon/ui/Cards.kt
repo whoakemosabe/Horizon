@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -54,9 +55,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -77,6 +78,8 @@ import live.forza.horizon.data.Sky
 import live.forza.horizon.data.Sun
 import live.forza.horizon.data.Weather
 import live.forza.horizon.data.clock
+import live.forza.horizon.data.codeIcon
+import live.forza.horizon.data.codeLabel
 import live.forza.horizon.data.compassShort
 import live.forza.horizon.data.degrees
 import live.forza.horizon.data.distanceNumber
@@ -121,7 +124,7 @@ fun HoursCard(state: SkyState) {
     val icons = steps.map {
         val t = state.now + it * 3600
         val code = if (it == 0) w.code else w.hour(t).code
-        rememberVectorPainter(Sky.of(code).icon(Sun.height(state.spot, t) < 0, code == 3))
+        painterResource(codeIcon(code, Sun.height(state.spot, t) < 0))
     }
     val bold = TextStyle(color = Color.White, fontFamily = Hanken, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     val plain = TextStyle(color = Soft, fontFamily = Hanken, fontSize = 13.sp)
@@ -175,8 +178,8 @@ fun HoursCard(state: SkyState) {
             drawPath(curve, Color.White, style = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round))
             steps.forEachIndexed { i, h ->
                 val u = h.toFloat()
-                val s = 22.dp.toPx()
-                translate(x(u) - s / 2, 0f) { with(icons[i]) { draw(Size(s, s)) } }
+                val s = 27.dp.toPx()
+                translate(x(u) - s / 2, -3.dp.toPx()) { with(icons[i]) { draw(Size(s, s)) } }
                 val t = measurer.measure(degrees(temp(u)), bold)
                 drawText(t, topLeft = Offset(x(u) - t.size.width / 2, y(u) - 10.dp.toPx() - t.size.height))
                 val l = measurer.measure(if (h == 0) "Now" else hourLabel(hourOf(base + u * 3600, w.offset)), plain)
@@ -256,7 +259,7 @@ private fun DaysBars(days: List<Day>) {
             ) {
                 Row(Modifier.height(48.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                     Text(d.name, Modifier.width(52.dp), fontWeight = FontWeight.Medium, maxLines = 1)
-                    Icon(d.sky.icon(false, d.code == 3), d.sky.label, Modifier.size(23.dp))
+                    Image(painterResource(codeIcon(d.code, false)), codeLabel(d.code, false), Modifier.size(28.dp))
                     Text(degrees(d.low), Modifier.width(38.dp), color = Soft, textAlign = TextAlign.End, fontWeight = FontWeight.Medium)
                     Canvas(Modifier.weight(1f).height(5.dp)) {
                         val r = CornerRadius(size.height / 2)
@@ -288,7 +291,7 @@ private fun Detail(label: String, value: String, modifier: Modifier) = Column(mo
 @Composable
 private fun DaysCurve(days: List<Day>) {
     val measurer = rememberTextMeasurer()
-    val icons = days.map { rememberVectorPainter(it.sky.icon(false, it.code == 3)) }
+    val icons = days.map { painterResource(codeIcon(it.code, false)) }
     val style = TextStyle(color = Color.White, fontFamily = Hanken, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     val draw = remember { Animatable(0f) }
     LaunchedEffect(Unit) { draw.animateTo(1f, tween(900, 120)) }
@@ -317,8 +320,8 @@ private fun DaysCurve(days: List<Day>) {
                 drawText(t, topLeft = Offset(x(i) - t.size.width / 2, y))
             }
             label(d.name, 0f)
-            val s = 22.dp.toPx()
-            translate(x(i) - s / 2, 26.dp.toPx()) { with(icons[i]) { draw(Size(s, s)) } }
+            val s = 28.dp.toPx()
+            translate(x(i) - s / 2, 22.dp.toPx()) { with(icons[i]) { draw(Size(s, s)) } }
             label(degrees(d.high), y(d.high) - 27.dp.toPx())
             label(degrees(d.low), y(d.low) + 7.dp.toPx(), true)
         }

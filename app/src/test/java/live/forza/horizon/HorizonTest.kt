@@ -15,6 +15,7 @@ import live.forza.horizon.data.Weather
 import live.forza.horizon.data.clock
 import live.forza.horizon.data.compassName
 import live.forza.horizon.data.degrees
+import live.forza.horizon.ui.MapTime
 import live.forza.horizon.update.Updater
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -114,5 +115,25 @@ class HorizonTest {
         // A full moon in midwinter is high at midnight and down at noon.
         assertTrue(Moon.at(home, 1767398400.0).first > .5f)
         assertTrue(Moon.at(home, 1767441600.0).first < .1f)
+    }
+
+    @Test fun `map time goes from radar to forecast`() {
+        val now = midnight + 37000.0
+        val t = MapTime(now)
+        assertEquals(now, t.time(0f), 1.0)
+        t.radar = (6 downTo 0).map { now - 300 - it * 1200 }
+        assertEquals(t.radar.first(), t.time(0f), 1.0)
+        assertEquals(t.now, t.time(t.split), 1.0)
+        assertEquals(midnight + 36000.0 + 36 * 3600, t.time(1f), 1.0)
+        for (f in listOf(.1f, .24f, .5f, .9f)) assertEquals(f, t.place(t.time(f)), .001f)
+        assertEquals(-7, t.notch(0f))
+        assertEquals(0, t.notch(t.split))
+    }
+
+    @Test fun `outlook says when it starts`() {
+        val w = Weather.parse(forecast(), null, 0f, 0)
+        assertEquals("Dry for the next 12 hours", w.outlook(midnight + 3600.0))
+        assertEquals("Snow from 01:00", w.outlook(midnight + 75600.0))
+        assertEquals("Snow for the next 12 hours", w.outlook(midnight + 26 * 3600.0))
     }
 }

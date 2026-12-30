@@ -15,7 +15,7 @@ enum class PressureUnit(val label: String) { HPa("hPa"), InHg("inHg") }
 enum class DistanceUnit(val label: String) { Km("km"), Miles("mi") }
 
 enum class Card(val title: String, val small: Boolean = false) {
-    Hours("Next 24 hours"), Days("7 days"), Air("Air"), Wind("Wind", true), Sun("Sun", true),
+    Hours("Next 24 hours"), Map("Rain map"), Days("7 days"), Air("Air"), Wind("Wind", true), Sun("Sun", true),
     Humidity("Humidity", true), Pressure("Pressure", true), Feels("Feels like", true), Visibility("Visibility", true),
     Tips("Before you go out"),
 }
@@ -68,13 +68,18 @@ object Prefs {
     val anyAlert get() = alertWind || alertIce || alertRain || alertThunder || alertAurora
 
     /** Always holds every card once, also after an update adds a new one. */
-    var order: List<Card> by Saved("s_order", Card.entries.toList(), { cards(it).let { l -> l + (Card.entries - l.toSet()) } }, { l -> l.joinToString(",") { it.name } })
+    var order: List<Card> by Saved("s_order", Card.entries.toList(), { withNew(cards(it)) }, { l -> l.joinToString(",") { it.name } })
     var hidden: Set<Card> by Saved("s_hidden", emptySet(), { cards(it).toSet() }, { l -> l.joinToString(",") { it.name } })
     var calm by flag("s_calm", false)
     var vibrate by flag("s_vibrate", true)
 
     /** Sky resolution in percent. Not a setting: the app lowers it by itself on a slow phone. */
     var detail by number("detail", 62)
+
+    /** A card that this phone has not seen yet goes behind the one it follows by default. */
+    private fun withNew(seen: List<Card>): List<Card> = Card.entries.fold(seen) { l, c ->
+        if (c in l) l else l.toMutableList().apply { add(if (c.ordinal == 0) 0 else indexOf(Card.entries[c.ordinal - 1]) + 1, c) }
+    }
 
     private fun cards(s: String) = s.split(',').mapNotNull { n -> Card.entries.firstOrNull { it.name == n } }.distinct()
 

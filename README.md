@@ -6,7 +6,8 @@ A native Android weather app with a live sky, liquid glass cards and spring moti
 - **Glass:** [Backdrop](https://github.com/Kyant0/AndroidLiquidGlass) by Kyant.
 - **Updates:** the app finds new versions on the Releases page and installs them itself.
 
-- **Weather:** Open-Meteo for the forecast, air quality and city search. NOAA for the aurora. No API keys.
+- **Map:** measured radar for the last two hours, then a 36 hour forecast of rain, snow and wind. The page is in `map/`; `npm install && npm run build` there puts it into the app.
+- **Weather:** Open-Meteo for the forecast, air quality and city search. NOAA for the aurora. RainViewer for radar (personal use), OpenFreeMap for the map. No API keys.
 
 Needs Android 13 or later.
 
@@ -18,4 +19,4 @@ Tests: `./gradlew testDebugUnitTest`
 
 ## Credits
 
-Backdrop (Apache 2.0), Phosphor Icons (MIT), Hanken Grotesk (OFL). See `licenses/`.
+Backdrop (Apache 2.0), Phosphor Icons (MIT), Meteocons (MIT), MapLibre (BSD), Hanken Grotesk (OFL). See `licenses/`.

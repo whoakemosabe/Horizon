@@ -6,3 +6,4 @@ signing/
 *.jks
 .idea/
 .kotlin/
+node_modules/

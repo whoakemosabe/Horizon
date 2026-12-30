@@ -118,6 +118,7 @@ fun HomeScreen() {
     val scope = rememberCoroutineScope()
     var cities by remember { mutableStateOf(false) }
     var settings by rememberSaveable { mutableStateOf(false) }
+    var map by rememberSaveable { mutableStateOf(false) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) scope.launch { store.refresh(15) }
     }
@@ -139,7 +140,7 @@ fun HomeScreen() {
     val state = remember { mutableStateOf<SkyState?>(null) }
     if (spot != null && weather != null) {
         val s = state.value ?: SkyState(spot, weather).also { state.value = it }
-        WeatherScreen(s, store, settings, { cities = true }) { settings = true }
+        WeatherScreen(s, store, settings || map, { cities = true }, { map = true }) { settings = true }
     } else Column(
         Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF0B1A3C), Color(0xFF2B4C77)))).padding(28.dp),
         Arrangement.Center, Alignment.CenterHorizontally,
@@ -160,11 +161,12 @@ fun HomeScreen() {
         }
     }
     if (cities) CitiesPanel(store, scope, { store.index = it }) { cities = false }
+    if (spot != null && weather != null) MapScreen(map, spot, weather) { map = false }
     SettingsScreen(settings, store) { settings = false }
 }
 
 @Composable
-private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCities: () -> Unit, openSettings: () -> Unit) =
+private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCities: () -> Unit, openMap: () -> Unit, openSettings: () -> Unit) =
     BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF0A1428))) {
     val dp = LocalDensity.current.density
     val screen = maxHeight
@@ -337,9 +339,9 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
             ) Glass(0, 0) { UpdateCard(update) }
             rows.forEachIndexed { row, cards ->
                 key(cards.joinToString()) {
-                    if (!cards[0].small) Glass(1 + cards[0].ordinal, row) { CardContent(cards[0], state) }
+                    if (!cards[0].small) Glass(1 + cards[0].ordinal, row) { CardContent(cards[0], state, openMap) }
                     else Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        for (c in cards) Glass(1 + c.ordinal, row, Modifier.weight(1f).height(184.dp)) { CardContent(c, state) }
+                        for (c in cards) Glass(1 + c.ordinal, row, Modifier.weight(1f).height(184.dp)) { CardContent(c, state, openMap) }
                     }
                 }
             }
@@ -389,8 +391,9 @@ private fun cardRows(cards: List<Card>): List<List<Card>> = buildList {
 }
 
 @Composable
-private fun CardContent(card: Card, state: SkyState) = when (card) {
+private fun CardContent(card: Card, state: SkyState, openMap: () -> Unit) = when (card) {
     Card.Hours -> HoursCard(state)
+    Card.Map -> MapCard(state, openMap)
     Card.Days -> DaysCard(state.weather)
     Card.Air -> AirCard(state)
     Card.Wind -> WindCard(state)

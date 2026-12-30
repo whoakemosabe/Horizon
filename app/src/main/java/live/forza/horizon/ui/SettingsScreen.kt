@@ -383,11 +383,16 @@ private fun SourcesPage() {
     fun browse(url: String) = runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     Section("Weather data") {
         Link("Open-Meteo", "CC BY 4.0") { browse("https://open-meteo.com/") }
+        Link("RainViewer radar", "Personal use") { browse("https://www.rainviewer.com/") }
+        Link("Danish weather model, by DMI", "CC BY 4.0") { browse("https://www.dmi.dk/") }
+        Link("OpenStreetMap", "ODbL") { browse("https://www.openstreetmap.org/copyright") }
+        Link("OpenFreeMap and OpenMapTiles", "CC BY 4.0") { browse("https://openfreemap.org/") }
         Link("NOAA space weather", "Public domain") { browse("https://www.swpc.noaa.gov/") }
     }
     Section("Made with") {
         for ((name, file) in listOf(
             "Backdrop by Kyant" to "Backdrop-Apache-2.0.txt", "Phosphor Icons" to "Phosphor-MIT.txt",
+            "Meteocons by Bas Milius" to "Meteocons-MIT.txt", "MapLibre" to "MapLibre-BSD-3-Clause.txt", "Open-Meteo file reader" to "OmFileReader-MIT.txt",
             "Hanken Grotesk" to "HankenGrotesk-OFL.txt", "AndroidX and Kotlin" to "Backdrop-Apache-2.0.txt",
         )) {
             Link(name, file.substringAfter('-').removeSuffix(".txt").replace('-', ' ')) { open = if (open == name) null else name }
