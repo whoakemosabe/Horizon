@@ -9,53 +9,56 @@ import android.os.VibratorManager
 import live.forza.horizon.data.Prefs
 
 /**
- * Touch feedback made only of the two shortest pulses a motor has: tick and click. No rises, no soft
- * tails: each one starts at full force and stops at once. Follows the switch in Settings and Android's own.
+ * Touch feedback made of one thing only: the shortest pulse the motor has, once per event. What an event
+ * means is only in how strong it is, and even the strongest is well below full force. Where the motor has no
+ * short pulse of its own, or a slow one, a few milliseconds of plain vibration do the same.
  */
 object Feel {
     private var vibrator: android.os.Vibrator? = null
-    private var fine = false
+    private var tick = false
+    private var levels = false
     private var last = 0L
     private val touch = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH)
 
     fun start(context: Context) {
         val v = context.getSystemService(VibratorManager::class.java).defaultVibrator
-        fine = v.areAllPrimitivesSupported(Composition.PRIMITIVE_TICK, Composition.PRIMITIVE_CLICK)
+        levels = v.hasAmplitudeControl()
+        tick = v.areAllPrimitivesSupported(Composition.PRIMITIVE_TICK) &&
+            (!levels || v.getPrimitiveDurations(Composition.PRIMITIVE_TICK)[0] <= 15)
         vibrator = v.takeIf { it.hasVibrator() }
     }
 
     /** One notch of a dial. [strength] 0..1 lets a row of them grow or fade. */
-    fun notch(strength: Float = .4f) = play(VibrationEffect.EFFECT_TICK, 24) {
-        addPrimitive(Composition.PRIMITIVE_TICK, (.30f + strength * .70f).coerceIn(.3f, 1f))
-    }
+    fun notch(strength: Float = .4f) = pulse(.12f + strength.coerceIn(0f, 1f) * .26f, 34)
 
     /** A notch that matters, such as sunrise or now. */
-    fun mark() = play(VibrationEffect.EFFECT_CLICK, 0) { addPrimitive(Composition.PRIMITIVE_CLICK, .85f) }
+    fun mark() = pulse(.62f)
 
     /** A button. */
-    fun tap() = play(VibrationEffect.EFFECT_TICK, 0) { addPrimitive(Composition.PRIMITIVE_TICK, 1f) }
+    fun tap() = pulse(.40f)
 
-    /** On is a quick tick-click, like a real switch. Off is one tick. */
-    fun switch(on: Boolean) = play(if (on) VibrationEffect.EFFECT_CLICK else VibrationEffect.EFFECT_TICK, 0) {
-        if (on) {
-            addPrimitive(Composition.PRIMITIVE_TICK, .55f)
-            addPrimitive(Composition.PRIMITIVE_CLICK, .85f, 22)
-        } else addPrimitive(Composition.PRIMITIVE_TICK, .8f)
-    }
+    fun switch(on: Boolean) = pulse(if (on) .55f else .32f)
 
     /** Something was picked up, or a pull went far enough. */
-    fun grab() = play(VibrationEffect.EFFECT_HEAVY_CLICK, 0) { addPrimitive(Composition.PRIMITIVE_CLICK, 1f) }
+    fun grab() = pulse(.68f)
 
     /** A page or a card settles into place. */
-    fun land() = play(VibrationEffect.EFFECT_CLICK, 0) { addPrimitive(Composition.PRIMITIVE_CLICK, .65f) }
+    fun land() = pulse(.42f)
 
-    private inline fun play(plain: Int, gap: Long, build: Composition.() -> Unit) {
+    private fun pulse(force: Float, gap: Long = 0) {
         val v = vibrator ?: return
         if (!Prefs.vibrate) return
         // Notches closer than this blur into a buzz.
         val now = SystemClock.uptimeMillis()
         if (now - last < gap) return
         last = now
-        v.vibrate(if (fine) VibrationEffect.startComposition().apply(build).compose() else VibrationEffect.createPredefined(plain), touch)
+        v.vibrate(
+            when {
+                tick -> VibrationEffect.startComposition().addPrimitive(Composition.PRIMITIVE_TICK, force).compose()
+                levels -> VibrationEffect.createOneShot(if (force > .5f) 6 else 4, (60 + force * 180).toInt())
+                else -> VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
+            },
+            touch,
+        )
     }
 }
