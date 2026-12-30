@@ -90,6 +90,7 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.shapes.Capsule
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import live.forza.horizon.data.Card
@@ -99,8 +100,10 @@ import live.forza.horizon.data.Sun
 import live.forza.horizon.data.codeLabel
 import live.forza.horizon.data.degrees
 import live.forza.horizon.notify.Notifier
+import live.forza.horizon.sky.Pace
 import live.forza.horizon.sky.SkyState
 import live.forza.horizon.sky.SkyView
+import live.forza.horizon.sky.Tilt
 import live.forza.horizon.sky.smooth
 import live.forza.horizon.update.UpdateState
 import live.forza.horizon.update.Updater
@@ -134,7 +137,7 @@ fun HomeScreen() {
     val state = remember { mutableStateOf<SkyState?>(null) }
     if (spot != null && weather != null) {
         val s = state.value ?: SkyState(spot, weather).also { state.value = it }
-        WeatherScreen(s, store, { cities = true }) { settings = true }
+        WeatherScreen(s, store, settings, { cities = true }) { settings = true }
     } else Column(
         Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF0B1A3C), Color(0xFF2B4C77)))).padding(28.dp),
         Arrangement.Center, Alignment.CenterHorizontally,
@@ -159,7 +162,7 @@ fun HomeScreen() {
 }
 
 @Composable
-private fun WeatherScreen(state: SkyState, store: Store, openCities: () -> Unit, openSettings: () -> Unit) =
+private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCities: () -> Unit, openSettings: () -> Unit) =
     BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF0A1428))) {
     val dp = LocalDensity.current.density
     val screen = maxHeight
@@ -184,7 +187,12 @@ private fun WeatherScreen(state: SkyState, store: Store, openCities: () -> Unit,
     val collapse = 190 * dp
     fun progress() = smooth(0f, collapse, scroll.value.toFloat())
 
-    LaunchedEffect(state, calm) {
+    state.shore = (top + 336.dp) / screen
+    Tilt(state, on = !calm && !hidden)
+    LaunchedEffect(state, calm, hidden) {
+        // Nothing to draw while Settings covers the sky.
+        if (hidden) { delay(500); awaitCancellation() }
+        val pace = Pace()
         var last = 0L
         var clock = 0f
         while (true) withFrameNanos { now ->
@@ -194,6 +202,7 @@ private fun WeatherScreen(state: SkyState, store: Store, openCities: () -> Unit,
             // With reduced motion it drops to 10, unless something is changing.
             if (dt > if (calm && state.moving <= 0) .1f else .0135f) {
                 last = now
+                if (!calm) pace.frame(dt)
                 state.step(dt.coerceAtMost(if (calm) .12f else .04f), scroll.value - band.pull, calm)
                 clock += dt
                 if (clock > 30) { clock = 0f; state.now = System.currentTimeMillis() / 1000.0 }
@@ -241,7 +250,7 @@ private fun WeatherScreen(state: SkyState, store: Store, openCities: () -> Unit,
                 state.density = dp
             }
             .layerBackdrop(backdrop),
-    ) { SkyView(state, .45f) }
+    ) { SkyView(state, Prefs.detail / 100f) }
     if (!calm) Canvas(Modifier.fillMaxSize()) { state.tick; state.precip.drawFalling(state, this) }
 
     val edge = remember { RuntimeShader(EDGE_AGSL) }

@@ -1,5 +1,6 @@
 package live.forza.horizon
 
+import live.forza.horizon.data.Moon
 import live.forza.horizon.data.Prefs
 import live.forza.horizon.data.Sky
 import live.forza.horizon.data.TempUnit
@@ -103,5 +104,15 @@ class HorizonTest {
         assertEquals(listOf(Kind.Rain), Alerts.due(w, home, midnight + 23.5 * 3600).map { it.kind })
         assertEquals(emptyList<Kind>(), Alerts.due(w, home, midnight + 24.5 * 3600).map { it.kind })
         assertTrue(Prefs.isQuiet(6)); assertFalse(Prefs.isQuiet(7)); assertFalse(Prefs.isQuiet(23))
+    }
+
+    @Test fun `moon matches the almanac`() {
+        // Full moon on 3 January 2026 at 10:03 UTC, new moon on 18 January at 19:52.
+        assertEquals(.5f, Moon.phase(1767434580.0), .03f)
+        val new = Moon.phase(1768765920.0)
+        assertTrue(new < .03f || new > .97f)
+        // A full moon in midwinter is high at midnight and down at noon.
+        assertTrue(Moon.at(home, 1767398400.0).first > .5f)
+        assertTrue(Moon.at(home, 1767441600.0).first < .1f)
     }
 }

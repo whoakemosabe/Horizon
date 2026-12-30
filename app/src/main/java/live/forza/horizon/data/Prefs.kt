@@ -73,6 +73,9 @@ object Prefs {
     var calm by flag("s_calm", false)
     var vibrate by flag("s_vibrate", true)
 
+    /** Sky resolution in percent. Not a setting: the app lowers it by itself on a slow phone. */
+    var detail by number("detail", 62)
+
     private fun cards(s: String) = s.split(',').mapNotNull { n -> Card.entries.firstOrNull { it.name == n } }.distinct()
 
     fun load(from: SharedPreferences) {

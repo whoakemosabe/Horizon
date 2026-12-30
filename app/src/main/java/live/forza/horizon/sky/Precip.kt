@@ -181,7 +181,12 @@ class Precip {
         }
         if (s.snow > .02f) for (i in 0 until (flakes.size * min(1f, s.snow)).toInt()) {
             val f = flakes[i]
-            drawCircle(Color.White, (.8f + f.z * 2.3f) * dp, Offset(f.x * w, f.y * h), alpha = (.35f + f.z * .6f) * min(1f, s.snow))
+            val at = Offset(f.x * w, f.y * h)
+            // The nearest flakes are out of focus.
+            if (f.z > .93f) {
+                val size = (9 + (f.z - .93f) * 130) * dp
+                drawCircle(Brush.radialGradient(listOf(Color.White, Color.White.copy(.55f), Color.Transparent), at, size), size, at, alpha = .30f * min(1f, s.snow))
+            } else drawCircle(Color.White, (.8f + f.z * 2.3f) * dp, at, alpha = (.35f + f.z * .6f) * min(1f, s.snow))
         }
     }
 

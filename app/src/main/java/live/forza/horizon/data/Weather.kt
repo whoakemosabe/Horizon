@@ -24,8 +24,8 @@ enum class Sky(val label: String, val look: Look) {
     Clear("Clear", Look(.12f)),
     Cloudy("Cloudy", Look(.62f, fog = .05f)),
     Rain("Rain", Look(.86f, rain = 1f, fog = .22f)),
-    Snow("Snow", Look(.60f, snow = 1f, fog = .12f)),
-    Fog("Fog", Look(.60f, fog = 1f)),
+    Snow("Snow", Look(.92f, snow = 1f, fog = .14f)),
+    Fog("Fog", Look(.92f, fog = 1f)),
     Thunder("Thunder", Look(.95f, rain = 1.3f, fog = .2f, storm = 1f)),
     Aurora("Aurora", Look(.10f, aurora = 1f));
 
@@ -90,7 +90,7 @@ data class Spot(val id: String, val name: String, val lat: Double, val lon: Doub
     }
 }
 
-class Hour(val time: Long, val temp: Float, val code: Int, val cloud: Float, val mm: Float, val uv: Float, val km: Float, val dew: Float, val hPa: Float, val gust: Float)
+class Hour(val time: Long, val temp: Float, val code: Int, val cloud: Float, val mm: Float, val uv: Float, val km: Float, val dew: Float, val hPa: Float, val gust: Float, val snow: Float)
 class Day(val name: String, val code: Int, val low: Float, val high: Float, val wind: Float, val mm: Float, val sunrise: Long, val sunset: Long) {
     val sky get() = Sky.of(code)
 }
@@ -133,12 +133,19 @@ class Weather(
         val amount = if (live) mm * 4 else h.mm // the live value is a 15 minute sum
         val fall = (.45f + amount * .4f).coerceAtMost(1.2f)
         return when (Sky.of(c)) {
-            Sky.Clear, Sky.Cloudy, Sky.Aurora -> Look(.08f + .80f * cover, aurora = aurora(spot) * (1 - cover).coerceIn(0f, 1f), fog = .06f * cover)
-            Sky.Rain -> Look(.6f + .3f * cover, rain = fall, fog = .2f)
-            Sky.Snow -> Look(.5f + .2f * cover, snow = fall.coerceAtMost(1f), fog = .12f)
-            Sky.Fog -> Look(.6f, fog = 1f)
+            Sky.Clear, Sky.Cloudy, Sky.Aurora -> Look(.02f + .92f * cover, aurora = aurora(spot) * (1 - cover).coerceIn(0f, 1f), fog = .03f * cover)
+            Sky.Rain -> Look(.82f + .13f * cover, rain = fall, fog = .2f)
+            Sky.Snow -> Look(.82f + .11f * cover, snow = fall.coerceAtMost(1f), fog = .14f)
+            Sky.Fog -> Look(.92f, fog = 1f)
             Sky.Thunder -> Sky.Thunder.look
         }
+    }
+
+    /** How much of the mountain is white: snow on the ground here, and cold air higher up. */
+    fun white(time: Double): Float {
+        val h = hour(time)
+        val cold = ((7 - h.temp) / 9).coerceIn(0f, 1f) * .62f
+        return maxOf(cold, (h.snow / .10f).coerceIn(0f, 1f))
     }
 
     /** How strong the aurora can look here, from NOAA's Kp index and the magnetic latitude. */
@@ -164,12 +171,13 @@ class Weather(
             val temps = hv("temperature_2m"); val codes = hv("weather_code"); val clouds = hv("cloud_cover")
             val mms = hv("precipitation"); val uvs = hv("uv_index"); val vis = hv("visibility")
             val gusts = h.optJSONArray("wind_gusts_10m")
+            val depth = h.optJSONArray("snow_depth")
             val dews = hv("dew_point_2m"); val hpas = hv("pressure_msl")
             // The last days can miss values, so the list stops at the first gap.
             val hours = (0 until ht.length()).takeWhile { !temps.isNull(it) }.map {
                 Hour(
                     ht.getLong(it), temps.f(it), codes.optInt(it, 3), clouds.f(it), mms.f(it), uvs.f(it),
-                    vis.f(it, 20000f) / 1000, dews.f(it), hpas.f(it, 1013f), gusts?.f(it) ?: 0f,
+                    vis.f(it, 20000f) / 1000, dews.f(it), hpas.f(it, 1013f), gusts?.f(it) ?: 0f, depth?.f(it) ?: 0f,
                 )
             }
             val dt = d.getJSONArray("time")
@@ -218,7 +226,32 @@ object Sun {
         return (sign(s) * sqrt(abs(s)).pow(1.6) * .85).toFloat().coerceIn(-.5f, .75f)
     }
 
-    fun x(spot: Spot, time: Double): Float = (.09 + (at(spot, time).second / 1.6).coerceIn(-1.4, 1.4) * .11).toFloat()
+    fun x(spot: Spot, time: Double): Float = (-.06 + (at(spot, time).second / 1.6).coerceIn(-1.4, 1.4) * .11).toFloat()
+}
+
+/** Where the moon is and how much of it is lit. Good to about a degree, which is plenty for a picture. */
+object Moon {
+    /** 0 new, 0.25 first quarter, 0.5 full, 0.75 last quarter. */
+    fun phase(time: Double): Float {
+        val p = (time / 86400 + 2440587.5 - 2451550.1) / 29.530588853
+        return (p - kotlin.math.floor(p)).toFloat()
+    }
+
+    /** Sine of its height, and the hour angle: 0 when it is due south, negative before. */
+    fun at(spot: Spot, time: Double): Pair<Float, Float> {
+        val r = PI / 180
+        val n = time / 86400 + 2440587.5 - 2451545.0
+        val m = (134.963 + 13.064993 * n) * r
+        val lon = (218.316 + 13.176396 * n + 6.289 * sin(m)) * r
+        val lat = 5.128 * sin((93.272 + 13.229350 * n) * r) * r
+        val e = 23.439 * r
+        val dec = asin(sin(lat) * cos(e) + cos(lat) * sin(e) * sin(lon))
+        val ra = kotlin.math.atan2(sin(lon) * cos(e) - kotlin.math.tan(lat) * sin(e), cos(lon))
+        var ha = ((18.697374558 + 24.06570982441908 * n) * 15 * r + spot.lon * r - ra) % (2 * PI)
+        if (ha > PI) ha -= 2 * PI
+        if (ha < -PI) ha += 2 * PI
+        return (sin(spot.lat * r) * sin(dec) + cos(spot.lat * r) * cos(dec) * cos(ha)).toFloat() to ha.toFloat()
+    }
 }
 
 private val compass = listOf("north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest")

@@ -11,13 +11,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import live.forza.horizon.data.Spot
-import live.forza.horizon.data.Sun
-import live.forza.horizon.data.Weather
 import kotlin.math.exp
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.random.Random
+import live.forza.horizon.data.Moon
+import live.forza.horizon.data.Spot
+import live.forza.horizon.data.Sun
+import live.forza.horizon.data.Weather
 
 /** A damped spring stepped by hand, for things that move every frame. */
 class Spring(var x: Float = 0f, var v: Float = 0f) {
@@ -58,6 +59,15 @@ class SkyState(spot: Spot, weather: Weather) {
     var density = 1f
     var touch: Offset? = null
 
+    /** The shoreline, as a part of the height. It sits just above the first card. */
+    var shore = .408f
+
+    /** Phone tilt, -1..1, for a little depth. */
+    var tilt = Offset.Zero
+    private var moon = Triple(.1f, .26f, 0f)
+    private var white = 0f
+    private var drift = Random.nextFloat() * 2560
+
     /** Card outlines in screen pixels, for rain and snow to land on. */
     val cards = LinkedHashMap<Int, Rect>()
 
@@ -92,6 +102,10 @@ class SkyState(spot: Spot, weather: Weather) {
         height += (Sun.height(spot, time) - height) * follow
         sunX += (Sun.x(spot, time) - sunX) * follow
         clock += dt
+        white += (weather.white(time) - white) * k
+        drift = (drift + dt * (1.2f + windNow * .6f)) % 2560
+        val (up, side) = Moon.at(spot, time)
+        moon = Triple(.06f + (side / 1.6f).coerceIn(-1.4f, 1.4f) * .10f, .15f + up.coerceIn(0f, 1f) * .16f, smooth(-.02f, .08f, up))
 
         flash *= exp(-dt * 5.5f)
         if (storm > .6f && !calm) {
@@ -111,21 +125,18 @@ class SkyState(spot: Spot, weather: Weather) {
     }
 
     fun apply(shader: RuntimeShader, w: Float, h: Float) {
-        val day = smooth(-.10f, .22f, height)
-        val d = (height - .02f) / .13f
+        val d = (height - .005f) / .085f
+        fun set(name: String, v: Float) = shader.setFloatUniform(name, v)
         shader.setFloatUniform("R", w, h)
-        shader.setFloatUniform("T", clock)
-        shader.setFloatUniform("E", height)
-        shader.setFloatUniform("sx", sunX)
-        shader.setFloatUniform("cl", cloud)
-        shader.setFloatUniform("fo", fog)
-        shader.setFloatUniform("au", aurora)
-        shader.setFloatUniform("fl", flash)
-        shader.setFloatUniform("sn", (if (weather.temp < 1) .8f else 0f).coerceAtLeast(snow).coerceIn(0f, 1f))
-        shader.setFloatUniform("par", if (size.height > 0) -lastScroll / size.height * .10f else 0f)
-        shader.setFloatUniform("day", day)
-        shader.setFloatUniform("dusk", exp(-d * d))
-        shader.setFloatUniform("wd", -2.2f, .4f)
+        set("T", clock); set("E", height); set("sx", sunX); set("HZ", shore)
+        set("cl", cloud); set("fo", fog); set("au", aurora); set("fl", flash)
+        set("dark", (rain * .55f + storm * .5f).coerceIn(0f, 1f)); set("wet", rain.coerceIn(0f, 1f))
+        set("sn", white.coerceAtLeast(snow * .9f).coerceIn(0f, 1f))
+        set("day", smooth(-.06f, .24f, height)); set("dusk", exp(-d * d) * (1 - smooth(.5f, 1f, cloud) * .85f))
+        set("phase", Moon.phase(time)); set("drift", drift)
+        set("scroll", if (size.height > 0) -(lastScroll / size.height).coerceIn(-.3f, 1f) else 0f)
+        shader.setFloatUniform("mo", moon.first, moon.second, moon.third)
+        shader.setFloatUniform("tilt", tilt.x, tilt.y)
     }
 }
 

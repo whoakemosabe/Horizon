@@ -2,7 +2,7 @@
 
 A native Android weather app with a live sky, liquid glass cards and spring motion.
 
-- **Sky:** one AGSL shader draws the sun, moon, stars, aurora, clouds, fog, hills and water.
+- **Sky:** a 3D landscape and clouds, lit live by one AGSL shader that adds the sun, moon, stars, aurora, water and fog.
 - **Glass:** [Backdrop](https://github.com/Kyant0/AndroidLiquidGlass) by Kyant.
 - **Updates:** the app finds new versions on the Releases page and installs them itself.
 
