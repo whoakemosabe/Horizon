@@ -1,5 +1,6 @@
 package live.forza.horizon
 
+import live.forza.horizon.data.Aurora
 import live.forza.horizon.data.Card
 import live.forza.horizon.data.Level
 import live.forza.horizon.data.Measured
@@ -11,6 +12,7 @@ import live.forza.horizon.data.WindUnit
 import live.forza.horizon.data.hourLabel
 import live.forza.horizon.data.windText
 import live.forza.horizon.notify.Alerts
+import live.forza.horizon.notify.Brief
 import live.forza.horizon.notify.Kind
 import live.forza.horizon.data.Spot
 import live.forza.horizon.data.Station
@@ -223,5 +225,28 @@ class HorizonTest {
 
     @Test fun `an update says what changed, by the numbers on the screen`() {
         assertEquals("no change", change(1.4f, .6f)); assertEquals("1° colder", change(.6f, .4f)); assertEquals("3° warmer", change(-2f, 1f))
+    }
+
+    @Test fun `aurora nights give the best hours and drop what is over`() {
+        val t = (midnight + 20 * 3600).toLong() * 1000
+        fun hour(i: Int, score: Int, cloud: Int) = """{"time":${t + i * 3600_000L},"score":$score,"cloud":$cloud,"kp":4.0,"spots":[["a",${score + 5},10,60],["home",$score,$cloud,50]]}"""
+        fun night(vararg h: String) = """{"darkFrom":$t,"darkUntil":${t + h.size * 3600_000L},"hours":[${h.joinToString()}]}"""
+        val json = """{"spots":[{"id":"a","name":"Hafnir","distanceKm":8.5},{"id":"home","name":"Here","distanceKm":0}],
+            "tonight":${night(hour(0, 10, 90), hour(1, 60, 20), hour(2, 70, 10), hour(3, 20, 60))},"tomorrow":{"darkFrom":null,"darkUntil":null,"hours":[]}}"""
+        val a = Aurora.parse(json)
+        val now = midnight + 18 * 3600.0
+        val n = a.nights(now).single()
+        assertEquals(70, n.best(now)!!.score); assertEquals(midnight + 21 * 3600.0 to midnight + 23 * 3600.0, n.window(now)!!)
+        assertEquals(listOf("Hafnir"), n.best(now)!!.spots.map { it.name })
+        assertEquals(20, n.best(midnight + 23.5 * 3600)!!.score)
+        assertTrue(a.nights(midnight + 24.5 * 3600).isEmpty())
+    }
+
+    @Test fun `the daily summary leads with what matters`() {
+        val w = Weather.parse(forecast(), null, 0f, 0)
+        val (title, lines) = Brief.write(w, midnight + 7 * 3600.0, evening = false)!!
+        assertTrue(title, title.startsWith("Today ") && title.endsWith("strong wind from 23:00"))
+        assertTrue(lines.toString(), lines.first().contains("it can feel like"))
+        assertTrue(Brief.write(w, midnight + 20 * 3600.0, evening = true)!!.first.startsWith("Tomorrow "))
     }
 }

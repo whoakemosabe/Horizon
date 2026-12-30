@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -78,7 +79,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
@@ -189,6 +189,8 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
     val band = remember { RubberBand(scope, { screen.value * dp * .6f }) { pull -> fresh.release(pull / dp) * dp }.also { fresh.settle = it::settle } }
     val backdrop = rememberLayerBackdrop()
     val calm = Prefs.calm
+    val sharing = rememberSharing()
+    val context = LocalContext.current
 
     val collapse = 190 * dp
     fun progress() = smooth(0f, collapse, scroll.value.toFloat())
@@ -274,7 +276,8 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
                 state.size = Size(it.size.width.toFloat(), it.size.height.toFloat())
                 state.density = dp
             }
-            .layerBackdrop(backdrop),
+            .layerBackdrop(backdrop)
+            .copyTo(sharing.sky) { sharing.taking != null },
     ) { SkyView(state, Prefs.detail / 100f) }
     if (!calm) Canvas(Modifier.fillMaxSize()) { state.tick; state.precip.drawFalling(state, this) }
 
@@ -317,7 +320,10 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
                 .offset { IntOffset(slide.value.roundToInt(), band.pull.roundToInt()) },
         ) {
             Spacer(Modifier.height(top + 342.dp))
-            val rows = cardRows(Prefs.order.filter { it !in Prefs.hidden })
+            val rows = cardRows(Prefs.order.filter {
+                // In summer the nights are too light, and outside Iceland there is no forecast for it.
+                it !in Prefs.hidden && (it != Card.Aurora || store.aurora[state.spot.id]?.nights(state.now)?.isNotEmpty() == true)
+            })
 
             @Composable
             fun Glass(id: Int, row: Int, modifier: Modifier = Modifier.fillMaxWidth(), onClick: (() -> Unit)? = null, content: @Composable () -> Unit) {
@@ -338,9 +344,15 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
                             val p = it.positionInRoot()
                             state.cards[id] = Rect(p.x, p.y, p.x + it.size.width, p.y + it.size.height)
                         }
+                        .copyTo(sharing.card) { sharing.taking == id }
                         .glass(backdrop, lens = true)
+                        // Warnings and updates are not for sharing.
+                        .then(if (id == 0 || id >= 100) Modifier else Modifier.holdToShare(sharing, id))
                         .then(if (onClick == null) Modifier else Modifier.clickable(null, null, onClickLabel = "Open", role = Role.Button) { Feel.tap(); onClick() }),
-                ) { content() }
+                ) {
+                    content()
+                    ShareButton(sharing, id, Modifier.align(Alignment.Center)) { Feel.tap(); scope.launch { sharing.send(context, id, state) } }
+                }
             }
 
             store.warningsAt(state.spot, state.now).forEach { w ->
@@ -411,6 +423,7 @@ private fun CardContent(card: Card, state: SkyState, openMap: () -> Unit) = when
     Card.Hours -> HoursCard(state)
     Card.Map -> MapCard(state, openMap)
     Card.Days -> DaysCard(state)
+    Card.Aurora -> Store.get(LocalContext.current).aurora[state.spot.id]?.let { AuroraCard(it, state) } ?: Unit
     Card.Air -> AirCard(state)
     Card.Wind -> WindCard(state)
     Card.Sun -> SunCard(state)
@@ -440,7 +453,7 @@ half4 main(float2 p) {
 /** Place, temperature and condition. They shrink into one line at the top while scrolling. */
 @Composable
 private fun Hero(state: SkyState, progress: () -> Float, scroll: () -> Float, pull: () -> Float) {
-    val glow = TextStyle(shadow = Shadow(Color.Black.copy(.3f), blurRadius = 28f))
+    val glow = LocalTextStyle.current.copy(shadow = Shadow(Color.Black.copy(.3f), blurRadius = 28f))
     val origin = TransformOrigin(0f, 0f)
     // A soft shade behind the small lines, so they stay readable over snow and bright cloud.
     Spacer(

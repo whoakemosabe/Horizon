@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -42,7 +43,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -159,7 +159,7 @@ fun PullSun(fresh: Refresh, state: SkyState, modifier: Modifier, pull: () -> Flo
             transitionSpec = { (slideInVertically { it / 2 } + fadeIn(tween(160))) togetherWith (slideOutVertically { -it / 2 } + fadeOut(tween(110))) using SizeTransform(clip = false) },
             label = "text",
         ) {
-            Text(it, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, style = TextStyle(shadow = Shadow(Color.Black.copy(.45f), blurRadius = 22f)))
+            Text(it, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, style = LocalTextStyle.current.copy(shadow = Shadow(Color.Black.copy(.45f), blurRadius = 22f)))
         }
     }
 }

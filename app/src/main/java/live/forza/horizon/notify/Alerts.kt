@@ -8,6 +8,7 @@ import android.content.Intent
 import androidx.core.content.edit
 import live.forza.horizon.MainActivity
 import live.forza.horizon.R
+import live.forza.horizon.data.Aurora
 import live.forza.horizon.data.Level
 import live.forza.horizon.data.Prefs
 import live.forza.horizon.data.Sky
@@ -26,7 +27,7 @@ class Alert(val kind: Kind, val title: String, val text: String, val strength: F
 
 object Alerts {
     /** What is worth an alert right now. Only things that are about to change, not what you already see. */
-    fun due(w: Weather, spot: Spot, now: Double): List<Alert> {
+    fun due(w: Weather, spot: Spot, now: Double, aurora: Aurora? = null): List<Alert> {
         if (Prefs.isQuiet(hourOf(now, w.offset))) return emptyList()
         fun next(hours: Int) = w.hours.filter { it.time > now && it.time <= now + hours * 3600 }
         fun at(time: Long) = clock(time.toDouble(), w.offset)
@@ -46,7 +47,11 @@ object Alerts {
             if (Prefs.alertRain && sky !in wet && sky != Sky.Thunder) next(2).firstOrNull { Sky.of(it.code) in wet && it.mm >= .2f }?.let {
                 add(Alert(Kind.Rain, "${if (Sky.of(it.code) == Sky.Snow) "Snow" else "Rain"} from ${at(it.time)}", "It is dry until then."))
             }
-            if (Prefs.alertAurora && Sun.height(spot, now) < -.14f && w.cloud < 40 && sky in listOf(Sky.Clear, Sky.Cloudy) && w.aurora(spot) >= .6f) {
+            // In Iceland the same forecast as on the card decides, elsewhere the activity and the sky.
+            val hour = aurora?.nights(now)?.flatMap { it.hours }?.firstOrNull { now >= it.time && now < it.time + 3600 }
+            val likely = if (hour != null) hour.score >= 60
+            else Sun.height(spot, now) < -.14f && w.cloud < 40 && sky in listOf(Sky.Clear, Sky.Cloudy) && w.aurora(spot) >= .6f
+            if (Prefs.alertAurora && likely) {
                 add(Alert(Kind.Aurora, "Aurora is likely now", "The sky is clear and activity is high."))
             }
         }
@@ -102,7 +107,7 @@ object Alerts {
         if (now - w.fetched / 1000 > 3 * 3600) return // too old to trust
         val manager = c.getSystemService(NotificationManager::class.java)
         val known = Prefs.alertOfficial && store.warningsAt(spot, now).isNotEmpty()
-        for (a in due(w, spot, now)) {
+        for (a in due(w, spot, now, store.aurora[spot.id])) {
             // The official warning already says it.
             if (known && a.kind == Kind.Wind) continue
             val key = "sent_${a.kind}_${spot.id}"

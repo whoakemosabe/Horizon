@@ -65,7 +65,8 @@ object Notifier {
     /** Brings the notification and the background updates in line with Settings. */
     fun show(store: Store) {
         val c = store.context
-        schedule(c, allowed(c) && (Prefs.status || Prefs.anyAlert))
+        Brief.plan(c)
+        schedule(c, allowed(c) && (Prefs.status || Prefs.anyAlert || Prefs.brief))
         if (!Prefs.status || !allowed(c)) {
             c.getSystemService(NotificationManager::class.java).cancel(ID)
             return
@@ -189,6 +190,7 @@ class RefreshJob : JobService() {
             val store = Store.get(this@RefreshJob)
             store.refresh(Prefs.minutes - 5, locate = false, only = Notifier.spot(store))
             Alerts.check(store)
+            Brief.send(store)
             Updater.look(store.context)
             jobFinished(params, false)
         }

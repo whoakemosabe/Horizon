@@ -42,6 +42,7 @@ class Store private constructor(val context: Context) {
 
     val spots = mutableStateListOf<Spot>()
     val weather = mutableStateMapOf<String, Weather>()
+    val aurora = mutableStateMapOf<String, Aurora>()
     /** Official warnings for Iceland, the worst first. */
     var warnings by mutableStateOf<List<Warning>>(emptyList())
         private set
@@ -63,6 +64,7 @@ class Store private constructor(val context: Context) {
         for (s in spots) runCatching {
             val o = JSONObject(File(files, s.id).readText())
             weather[s.id] = Weather.parse(o.getString("f"), o.optString("a").ifEmpty { null }, o.optDouble("k", 0.0).toFloat(), o.getLong("t"), o.optJSONObject("m")?.let(Measured::of))
+            File(files, "${s.id}.aurora").takeIf { it.exists() }?.let { aurora[s.id] = Aurora.parse(it.readText()) }
         }
     }
 
@@ -128,7 +130,26 @@ class Store private constructor(val context: Context) {
         }
     }
 
-    private suspend fun load(s: Spot) {
+    /** Tonight's aurora. The place is rounded to about a kilometer, which is more than it needs. */
+    private suspend fun loadAurora(s: Spot) {
+        try {
+            aurora[s.id] = withContext(Dispatchers.IO) {
+                val json = get("$AURORA?lat=${"%.2f".format(Locale.ROOT, s.lat)}&lon=${"%.2f".format(Locale.ROOT, s.lon)}", wait = 6_000)
+                Aurora.parse(json).also { File(files, "${s.id}.aurora").writeText(json) }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The last one stays. It hides by itself when its nights are over.
+        }
+    }
+
+    private suspend fun load(s: Spot) = coroutineScope {
+        if (Warning.near(s)) launch { loadAurora(s) }
+        loadWeather(s)
+    }
+
+    private suspend fun loadWeather(s: Spot) {
         try {
             val w = withContext(Dispatchers.IO) {
                 coroutineScope {
@@ -184,7 +205,7 @@ class Store private constructor(val context: Context) {
         if (!moved && old?.name != "My location") return
         val here = Spot(Spot.HERE, placeName(l) ?: "My location", l.latitude, l.longitude)
         if (old == null) spots.add(0, here) else spots[spots.indexOf(old)] = here
-        if (moved) weather[Spot.HERE]?.let { File(files, Spot.HERE).delete() }
+        if (moved) { File(files, Spot.HERE).delete(); File(files, "${Spot.HERE}.aurora").delete(); aurora.remove(Spot.HERE) }
         if (moved && old != null) weather.remove(Spot.HERE)
         save()
     }
@@ -259,10 +280,10 @@ class Store private constructor(val context: Context) {
         save()
     }
 
-    private fun get(url: String): String {
+    private fun get(url: String, wait: Int = 15_000): String {
         val c = URL(url).openConnection() as HttpURLConnection
-        c.connectTimeout = 10_000
-        c.readTimeout = 15_000
+        c.connectTimeout = minOf(wait, 10_000)
+        c.readTimeout = wait
         c.setRequestProperty("User-Agent", "Horizon/${BuildConfig.VERSION_NAME}")
         try {
             if (c.responseCode != 200) throw IOException("HTTP ${c.responseCode}")
@@ -274,6 +295,7 @@ class Store private constructor(val context: Context) {
 
     companion object {
         private const val IMO = "https://api.vedur.is/cap/v1/capbroker"
+        private const val AURORA = "https://ljos.forza.live/v1/forecast"
         private const val STATION = "https://api.vedur.is/weather"
         private const val STATIONS = "stations.json"
         private const val WARNINGS = "warnings.json"

@@ -15,7 +15,7 @@ enum class PressureUnit(val label: String) { HPa("hPa"), InHg("inHg") }
 enum class DistanceUnit(val label: String) { Km("km"), Miles("mi") }
 
 enum class Card(val title: String, val small: Boolean = false) {
-    Hours("Next 24 hours"), Map("Rain map"), Days("7 days"), Air("Air"), Wind("Wind", true), Sun("Sun", true),
+    Hours("Next 24 hours"), Map("Rain map"), Days("7 days"), Aurora("Aurora"), Air("Air"), Wind("Wind", true), Sun("Sun", true),
     Humidity("Humidity", true), Pressure("Pressure", true), Feels("Feels like", true), Visibility("Visibility", true),
     Tips("Before you go out"),
 }
@@ -58,6 +58,10 @@ object Prefs {
     var status by flag("s_status", true)
     var place by Saved("s_place", Spot.HERE, { it }, { it })
     var minutes by number("s_minutes", 30)
+
+    /** The summary once a day. Off until it is asked for. */
+    var brief by flag("s_brief", false)
+    var briefAt by number("s_brief_at", 7)
 
     var alertOfficial by flag("s_alert_official", true)
     var alertWind by flag("s_alert_wind", true)

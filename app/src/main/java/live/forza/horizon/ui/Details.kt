@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -74,6 +75,7 @@ import kotlinx.coroutines.launch
 import live.forza.horizon.data.Card
 import live.forza.horizon.data.Hour
 import live.forza.horizon.data.Prefs
+import live.forza.horizon.data.Store
 import live.forza.horizon.data.Weather
 import live.forza.horizon.data.clock
 import live.forza.horizon.data.compassName
@@ -98,7 +100,7 @@ class Metric(
 )
 
 /** Cards that open. */
-val opens = setOf(Card.Air, Card.Wind, Card.Sun, Card.Humidity, Card.Pressure, Card.Feels, Card.Visibility)
+val opens = setOf(Card.Aurora, Card.Air, Card.Wind, Card.Sun, Card.Humidity, Card.Pressure, Card.Feels, Card.Visibility)
 
 private val Blues = listOf(Color(0xFFCBE9FF), Color(0xFF54BDFF))
 
@@ -252,7 +254,9 @@ fun Details(card: Card, state: SkyState, from: Rect?, onClose: () -> Unit) = Box
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Column(Modifier.widthIn(max = 528.dp), Arrangement.spacedBy(14.dp)) {
-                    if (card == Card.Sun) SunPage(state) else {
+                    if (card == Card.Sun) SunPage(state)
+                    else if (card == Card.Aurora) Store.get(LocalContext.current).aurora[state.spot.id]?.let { AuroraPage(it, state) }
+                    else {
                         val all = remember(card, state.weather) { metrics(card, state.weather, state.now) }
                         for (m in all) MetricPage(m, state, titled = all.size > 1)
                     }
@@ -269,7 +273,7 @@ fun Details(card: Card, state: SkyState, from: Rect?, onClose: () -> Unit) = Box
 }
 
 @Composable
-private fun Panel(content: @Composable () -> Unit) =
+internal fun Panel(content: @Composable () -> Unit) =
     Column(Modifier.fillMaxWidth().background(Color.White.copy(.07f), CardShape).padding(18.dp, 16.dp)) { content() }
 
 @Composable

@@ -153,7 +153,7 @@ private fun MainPage(store: Store, go: (Page) -> Unit) {
     }
     // Any change to the notification or alerts takes effect at once.
     LaunchedEffect(
-        Prefs.status, Prefs.place, Prefs.minutes, Prefs.anyAlert, Prefs.temp, Prefs.wind, Prefs.clock24,
+        Prefs.status, Prefs.place, Prefs.minutes, Prefs.anyAlert, Prefs.brief, Prefs.briefAt, Prefs.temp, Prefs.wind, Prefs.clock24,
     ) { allowed = Notifier.allowed(context); Notifier.show(store) }
 
     Section("Units") {
@@ -183,6 +183,11 @@ private fun MainPage(store: Store, go: (Page) -> Unit) {
                 if (s.id == chosen) Icon(Icons.Check, null, Modifier.size(20.dp))
             }
         }
+        Toggle("Daily summary", Prefs.brief, "One notification with the day ahead. In the evening it tells about tomorrow") {
+            Prefs.brief = it
+            if (it && !allowed) ask.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        AnimatedVisibility(Prefs.brief) { HourStep("Time", Prefs.briefAt) { Prefs.briefAt = it } }
     }
 
     Section("Alerts") {
@@ -390,6 +395,7 @@ private fun SourcesPage() {
         Link("Danish weather model, by DMI", "CC BY 4.0") { browse("https://www.dmi.dk/") }
         Link("OpenStreetMap", "ODbL") { browse("https://www.openstreetmap.org/copyright") }
         Link("OpenFreeMap and OpenMapTiles", "CC BY 4.0") { browse("https://openfreemap.org/") }
+        Link("Ljós aurora forecast", "") { browse("https://ljos.forza.live/") }
         Link("NOAA space weather", "Public domain") { browse("https://www.swpc.noaa.gov/") }
     }
     Section("Made with") {
