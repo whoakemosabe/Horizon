@@ -133,7 +133,7 @@ function need(kind, hour, first = false) {
 }
 let failed = 0, again
 function pump() {
-  while (busy < 4 && queue.length) {
+  while (busy < 8 && queue.length) {
     const q = queue.shift()
     if (q.win !== win || store.has(q.key)) continue
     busy++
@@ -164,6 +164,7 @@ function link(h) {
 }
 let loading
 function state() {
+  buffer()
   const l = busy > 0 && !ready()
   if (l !== loading) tell('loading', { on: loading = l })
 }
@@ -177,12 +178,19 @@ const ready = () => {
   return (!showWind || (get('wind', a) && get('wind', b))) && (!showCloud || (get('cloud', a) && get('cloud', b))) && (radarNow() || !showRain || (get('rain', c) && get('rain', d)))
 }
 
+/** What must be covered: the view without the part behind the controls. */
+const HIDDEN = 190
+function view() {
+  const b = map.getBounds(), south = still ? b.getSouth() : map.unproject([0, innerHeight - HIDDEN]).lat
+  return { west: b.getWest(), east: b.getEast(), north: b.getNorth(), south }
+}
+const holds = (a, v) => v.west >= a.box[0] && v.east <= a.box[2] && v.south >= a.box[1] && v.north <= a.box[3]
 function look() {
-  const b = map.getBounds(), w = b.getEast() - b.getWest(), h = b.getNorth() - b.getSouth()
-  const inside = win && b.getWest() >= win.box[0] && b.getEast() <= win.box[2] && b.getSouth() >= win.box[1] && b.getNorth() <= win.box[3]
+  const v = view(), w = v.east - v.west, h = v.north - v.south
+  const inside = win && holds(win, v)
   // Zoomed in a lot, the averaged cells are too rough: read them again.
   if (inside && (win.step === 1 || (win.box[2] - win.box[0]) < w * 4)) return
-  const next = areaFor(b.getWest() - w * .22, b.getSouth() - h * .12, b.getEast() + w * .22, b.getNorth() + h * .12, map.getZoom())
+  const next = areaFor(v.west - w * .16, v.south - h * .06, v.east + w * .16, v.north + h * .06, map.getZoom())
   if (next) take(next)
 }
 function take(next) {
@@ -213,12 +221,37 @@ function townFromModel(lon, lat) {
   const d = time / 86400 + 2440587.5 - 2451545, tilt = -23.44 * Math.cos((d + 11) * 2 * Math.PI / 365.24 + .017) * Math.PI / 180, turn = ((time % 86400) / 240 - 180 + lon) * Math.PI / 180, f = lat * Math.PI / 180
   return { temp: mix('u'), code, day: Math.sin(f) * Math.sin(tilt) + Math.cos(f) * Math.cos(tilt) * Math.cos(turn) > -.015 }
 }
-/** Reads ahead, when the slider is used. */
+/** Reads ahead, when the slider is used. In the order that playing needs it. */
 function ahead(until) {
   const [c] = rainAt(Math.max(time, now)), [a] = windAt(time)
-  if (showRain) for (let h = c; h <= until; h += HOUR) need('rain', h)
-  if (showCloud) for (let h = a; h <= until + WIND * HOUR; h += WIND * HOUR) need('cloud', h)
-  if (showWind) for (let h = a; h <= until + WIND * HOUR; h += WIND * HOUR) need('wind', h)
+  goal = until
+  if (queue.length) queue = queue.filter((q) => q.first)
+  for (let h = Math.min(a, c); h <= until + WIND * HOUR; h += HOUR) {
+    if (showRain && h >= c && h <= until + HOUR) need('rain', h)
+    if ((h - a) % (WIND * HOUR)) continue
+    if (showWind) need('wind', h)
+    if (showCloud) need('cloud', h)
+  }
+  buffer()
+}
+let goal = 0, buffered
+/** Tells the app up to when everything is here, so that playing can slow down before it gets there. */
+function buffer() {
+  if (!goal || !win) return
+  const t = Math.max(time, now)
+  let until
+  if (showRain) {
+    let h = rainAt(t)[0]
+    until = get('rain', h) ? t : 0
+    while (until && get('rain', h + HOUR)) { h += HOUR; until = h - HOUR / 2 }
+  } else {
+    const kind = showWind ? 'wind' : 'cloud', s = WIND * HOUR
+    let h = windAt(t)[0]
+    until = !showWind && !showCloud ? goal : get(kind, h) ? t : 0
+    while (until && until < goal && get(kind, h + s)) until = h += s
+  }
+  if (until >= goal - 60) until = goal + 86400
+  if (until !== buffered) tell('buffer', { until: buffered = until })
 }
 
 // ---------- drawing ----------
@@ -346,17 +379,17 @@ globalThis.H = {
     // The part of the model from last time, when it still fits: its hours are on the phone.
     const old = (await last)?.v
     if (old) {
-      const a = area(old), b = map.getBounds()
-      if (b.getWest() >= a.box[0] && b.getEast() <= a.box[2] && b.getSouth() >= a.box[1] && b.getNorth() <= a.box[3]) win = a
+      const a = area(old)
+      if (holds(a, view())) win = a
     }
     if (still && o.view) {
       // The picture for the main screen reads the same part as the big map will, so that one opens at once.
-      const z = 512 * 2 ** o.view.zoom, half = o.view.w / 2 / z, up = (o.view.h + 60 - 260) / 2 / z, down = o.view.h / z - up
+      const z = 512 * 2 ** o.view.zoom, half = o.view.w / 2 / z, up = (o.view.h + 60 - 260) / 2 / z, down = (o.view.h - HIDDEN) / z - up
       const [x, y] = spotTile(0), lat = (v) => (Math.atan(Math.exp(Math.PI * (1 - 2 * v))) * 2 - Math.PI / 2) * 180 / Math.PI
       const west = (x - half) * 360 - 180, east = (x + half) * 360 - 180, north = lat(y - up), south = lat(y + down)
       if (!win || west < win.box[0] || east > win.box[2] || south < win.box[1] || north > win.box[3]) {
         const w = east - west, h = north - south
-        const a = areaFor(west - w * .22, south - h * .12, east + w * .22, north + h * .12, o.view.zoom)
+        const a = areaFor(west - w * .16, south - h * .06, east + w * .16, north + h * .06, o.view.zoom)
         if (a) take(a)
       }
     }
@@ -369,6 +402,8 @@ globalThis.H = {
     setTimeout(() => { tidyBase(); tidyData() }, 15000)
     if (still) return photo(o.ahead ?? 0)
     startRadar(list, reach)
+    // A head start for playing, when data costs nothing.
+    if (navigator.connection?.type !== 'cellular') setTimeout(() => { if (!goal) { ahead(Math.max(time, now) + 6 * HOUR); goal = 0 } }, 2500)
   },
   time(t) { time = t; if (map) draw() },
   ahead(t) { ahead(t) },

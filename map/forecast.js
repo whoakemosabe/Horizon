@@ -82,12 +82,15 @@ export function run(key) {
 
 // ---------- hours ----------
 
-let thread, count = 0
+let thread, helper, count = 0
 const open = new Map()
 export async function startThread() {
   const [code, wasm] = await Promise.all([fetch('data.js').then((r) => r.text()), fetch('om.wasm').then((r) => r.arrayBuffer())])
-  thread = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })), { type: 'module' })
-  thread.onmessage = ({ data }) => {
+  const make = () => new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })), { type: 'module' })
+  thread = make()
+  // Finding the movement takes a while, so it has its own thread and never holds up the loading.
+  helper = make()
+  thread.onmessage = helper.onmessage = ({ data }) => {
     const o = open.get(data.id)
     open.delete(data.id)
     data.error ? o.no(new Error(data.error)) : o.yes(data.value)
@@ -103,7 +106,7 @@ export async function movement(a, t, A, B) {
   const value = await new Promise((yes, no) => {
     open.set(++count, { yes, no })
     // Showers here never travel more than about 120 km in an hour.
-    thread.postMessage({ id: count, kind: 'flow', A: A.px, B: B.px, w: a.w, h: a.h, far: 60 / a.step })
+    helper.postMessage({ id: count, kind: 'flow', A: A.px, B: B.px, w: a.w, h: a.h, far: 60 / a.step })
   })
   remember(key, value)
   return value

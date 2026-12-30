@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -130,6 +131,9 @@ private class MapModel(context: Context, val spot: Spot, warnings: List<Warning>
     var ready by mutableStateOf(false)
     var loading by mutableStateOf(true)
     var problem by mutableStateOf(false)
+
+    /** Up to this time the map has everything. Playing slows down before it gets there, and does not stop and go. */
+    var until by mutableDoubleStateOf(0.0)
     var moved by mutableStateOf(false)
     var point by mutableStateOf(JSONObject())
     val page = MapPage(
@@ -157,6 +161,7 @@ private class MapModel(context: Context, val spot: Spot, warnings: List<Warning>
             "ready" -> ready = true
             "loading" -> { loading = m.optBoolean("on"); if (!loading) problem = false }
             "point" -> point = m
+            "buffer" -> until = m.getDouble("until")
             "picked" -> { moved = true; Feel.tap() }
             "problem" -> { problem = true; playing = false }
             "radar" -> {
@@ -203,21 +208,25 @@ fun MapScreen(open: Boolean, spot: Spot, weather: Weather, warnings: List<Warnin
 @Composable
 private fun MapContent(m: MapModel, weather: Weather, onClose: () -> Unit) = with(m) {
     BackHandler(onBack = onClose)
+    var waiting by remember { mutableStateOf(false) }
     val layers = { page.tell("layers(${Prefs.mapRain},${Prefs.mapWind},${Prefs.mapCloud})") }
     LaunchedEffect(ready) {
         if (ready) snapshotFlow { time.time(at) }.collect { page.tell("time($it)") }
     }
     LaunchedEffect(playing) {
+        waiting = false
         if (!playing) return@LaunchedEffect
         page.tell("ahead(${time.time(1f)})")
         if (at > .995f) at = 0f
         var last = 0L
         while (at < 1) withFrameNanos { n ->
-            // Waits when the next hour is still on its way.
-            if (last != 0L && !loading) at = (at + (n - last) / 1e9f * if (at < time.split) .07f else .045f).coerceAtMost(1f)
+            val near = if (at < time.split) 1f else ((until - time.time(at)) / 3600).coerceIn(0.0, 1.0).toFloat()
+            waiting = near < .03f
+            if (last != 0L) at = (at + ((n - last) / 1e9f).coerceAtMost(.1f) * near * if (at < time.split) .06f else .035f).coerceAtMost(1f)
             last = n
         }
         playing = false
+        waiting = false
         at = time.split
         Feel.land()
     }
@@ -262,7 +271,7 @@ private fun MapContent(m: MapModel, weather: Weather, onClose: () -> Unit) = wit
                         Text(
                             when {
                                 problem -> "No connection, trying again"
-                                loading && !here -> "Loading"
+                                (if (playing) waiting else loading) && !here -> "Loading"
                                 here && time.radar.isNotEmpty() -> "Now, measured by radar"
                                 past -> "Measured by radar"
                                 time.note.isNotEmpty() -> "Forecast. ${time.note}"

@@ -10,9 +10,13 @@ let wasm
 // The reader fetches its own code from a file. Here the page hands it over instead.
 self.fetch = (url, o) => String(url).endsWith('.wasm') ? Promise.resolve(new Response(wasm)) : net(url, o)
 
+// The same files under three names. A browser opens six connections for each name, and a forecast is many small pieces.
+const NAMES = ['https://openmeteo.s3.amazonaws.com/', 'https://openmeteo.s3.us-west-2.amazonaws.com/', 'https://s3.us-west-2.amazonaws.com/openmeteo/']
+let turn = 0
+
 async function bytes(url, range) {
   for (let i = 1; ; i++) try {
-    const r = await net(url, { headers: { Range: range }, signal: AbortSignal.timeout(i * 6000) })
+    const r = await net(url.replace(NAMES[0], NAMES[turn++ % 3]), { headers: { Range: range }, signal: AbortSignal.timeout(i * 6000) })
     if (r.status !== 206) throw new Error(r.status + ' ' + url)
     return r
   } catch (e) { if (i === 4) throw e; await new Promise((f) => setTimeout(f, 400 * i)) }
@@ -46,14 +50,15 @@ function open(url, tail) {
   return files.get(url)
 }
 
-async function read({ url, tail, a, soon }, name) {
+async function read({ url, tail, a, soon, kind }, name) {
   const f = await (await open(url, tail)).getChildByName(name)
   if (!f) throw new Error('no ' + name)
   return f.read({
     type: OmDataType.FloatArray,
     ranges: [{ start: a.y0, end: a.y0 + a.h * a.step }, { start: a.x0, end: a.x0 + a.w * a.step }],
     // Pieces that lie close together come in one request, also when that brings some bytes we don't need.
-    ioSizeMerge: soon ? 40000n : 9000n, ioSizeMax: 400000n,
+    // Rain is small, so it always comes whole. Wind is large: only when it is needed now.
+    ioSizeMerge: soon || kind === 'rain' ? 40000n : 9000n, ioSizeMax: 400000n,
   })
 }
 
