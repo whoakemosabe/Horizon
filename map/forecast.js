@@ -95,6 +95,20 @@ export async function startThread() {
   thread.postMessage({ wasm }, [wasm])
 }
 
+/** Where the rain of one hour goes in the next. Checked for the near model only, so only there. */
+export async function movement(a, t, A, B) {
+  if (a.key !== 'near') return null
+  const r = await run(a.key), key = ['flow', a.name, r.folder, t].join(' '), old = await recall(key)
+  if (old) return old.v
+  const value = await new Promise((yes, no) => {
+    open.set(++count, { yes, no })
+    // Showers here never travel more than about 120 km in an hour.
+    thread.postMessage({ id: count, kind: 'flow', A: A.px, B: B.px, w: a.w, h: a.h, far: 60 / a.step })
+  })
+  remember(key, value)
+  return value
+}
+
 /** 'rain' or 'wind' of one hour. [soon]: it is needed now, so speed matters more than data. */
 export async function hour(kind, a, t, soon) {
   const r = await run(a.key), at = clamp(t, r.first, r.last)

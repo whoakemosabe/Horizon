@@ -102,7 +102,9 @@ data class Spot(val id: String, val name: String, val lat: Double, val lon: Doub
     }
 }
 
-class Hour(val time: Long, val temp: Float, val code: Int, val cloud: Float, val mm: Float, val uv: Float, val km: Float, val dew: Float, val hPa: Float, val gust: Float, val snow: Float, val wind: Float?, val from: Float?)
+class Hour(val time: Long, val temp: Float, val code: Int, val cloud: Float, val mm: Float, val uv: Float, val km: Float, val dew: Float, val hPa: Float, val gust: Float, val snow: Float,
+    // Missing in a forecast that an older version saved.
+    val wind: Float?, val from: Float?, val feels: Float?, val humidity: Float?, val aqi: Float?)
 class Day(val start: Long, val name: String, val code: Int, val low: Float, val high: Float, val wind: Float, val mm: Float, val sunrise: Long, val sunset: Long) {
     val sky get() = Sky.of(code)
 }
@@ -111,6 +113,8 @@ class Weather(
     val offset: Int, val temp: Float, val feels: Float, val code: Int, val cloud: Float, val mm: Float,
     val humidity: Int, val pressure: Float, val wind: Float, val gust: Float, val windFrom: Float,
     val hours: List<Hour>, val days: List<Day>, val aqi: Int?, val kp: Float, val fetched: Long,
+    /** Set when temperature, wind and the rest come from a station and not from the model. */
+    val measured: Measured? = null,
 ) {
     fun hour(time: Double): Hour = hours[((time - hours[0].time) / 3600).roundToInt().coerceIn(0, hours.lastIndex)]
 
@@ -139,16 +143,20 @@ class Weather(
     }
 
     /** Hourly forecast, bent so that the curve starts at the temperature measured now. */
-    fun tempAt(time: Double, now: Double): Float {
+    fun tempAt(time: Double, now: Double): Float = bent(time, now, temp) { it.temp }
+    fun windAt(time: Double, now: Double): Float = bent(time, now, wind) { it.wind ?: wind }.coerceAtLeast(0f)
+    fun gustAt(time: Double, now: Double): Float = bent(time, now, gust) { it.gust }.coerceAtLeast(0f)
+
+    private inline fun bent(time: Double, now: Double, current: Float, value: (Hour) -> Float): Float {
         val x = ((time - hours[0].time) / 3600).coerceIn(0.0, hours.lastIndex.toDouble())
         val i = x.toInt().coerceAtMost(hours.lastIndex - 1)
         val t = (x - i).toFloat()
-        val base = hours[i].temp + (hours[i + 1].temp - hours[i].temp) * t
+        val base = value(hours[i]) + (value(hours[i + 1]) - value(hours[i])) * t
         val lead = (1 - abs(time - now) / 5400).coerceIn(0.0, 1.0).toFloat()
         val n = ((now - hours[0].time) / 3600).coerceIn(0.0, hours.lastIndex.toDouble())
         val j = n.toInt().coerceAtMost(hours.lastIndex - 1)
-        val atNow = hours[j].temp + (hours[j + 1].temp - hours[j].temp) * (n - j).toFloat()
-        return base + (temp - atNow) * lead
+        val atNow = value(hours[j]) + (value(hours[j + 1]) - value(hours[j])) * (n - j).toFloat()
+        return base + (current - atNow) * lead
     }
 
     fun look(spot: Spot, time: Double, now: Double): Look {
@@ -184,7 +192,7 @@ class Weather(
     }
 
     companion object {
-        fun parse(forecast: String, air: String?, kp: Float, fetched: Long): Weather {
+        fun parse(forecast: String, air: String?, kp: Float, fetched: Long, measured: Measured? = null): Weather {
             val o = JSONObject(forecast)
             val c = o.getJSONObject("current")
             val h = o.getJSONObject("hourly")
@@ -199,6 +207,17 @@ class Weather(
             val gusts = h.optJSONArray("wind_gusts_10m")
             val winds = h.optJSONArray("wind_speed_10m")
             val froms = h.optJSONArray("wind_direction_10m")
+            val feel = h.optJSONArray("apparent_temperature")
+            val wets = h.optJSONArray("relative_humidity_2m")
+            val clean = HashMap<Long, Float>()
+            air?.let { a ->
+                runCatching {
+                    val x = JSONObject(a).getJSONObject("hourly")
+                    val times = x.getJSONArray("time")
+                    val values = x.getJSONArray("european_aqi")
+                    for (i in 0 until times.length()) if (!values.isNull(i)) clean[times.getLong(i)] = values.getDouble(i).toFloat()
+                }
+            }
             val depth = h.optJSONArray("snow_depth")
             val dews = hv("dew_point_2m"); val hpas = hv("pressure_msl")
             // The last days can miss values, so the list stops at the first gap.
@@ -206,7 +225,7 @@ class Weather(
                 Hour(
                     ht.getLong(it), temps.f(it), codes.optInt(it, 3), clouds.f(it), mms.f(it), uvs.f(it),
                     vis.f(it, 20000f) / 1000, dews.f(it), hpas.f(it, 1013f), gusts?.f(it) ?: 0f, depth?.f(it) ?: 0f,
-                    winds?.f(it), froms?.f(it),
+                    winds?.f(it), froms?.f(it), feel?.f(it), wets?.f(it), clean[ht.getLong(it)],
                 )
             }
             val dt = d.getJSONArray("time")
@@ -223,10 +242,19 @@ class Weather(
             }
             require(hours.size > 25 && days.isNotEmpty())
             val aqi = air?.let { runCatching { JSONObject(it).getJSONObject("current").getInt("european_aqi") }.getOrNull() }
-            return Weather(
+            val model = Weather(
                 offset, c.f("temperature_2m"), c.f("apparent_temperature"), c.optInt("weather_code", 3), c.f("cloud_cover"),
                 c.f("precipitation"), c.f("relative_humidity_2m").roundToInt(), c.f("pressure_msl", 1013f),
                 c.f("wind_speed_10m"), c.f("wind_gusts_10m"), c.f("wind_direction_10m"), hours, days, aqi, kp, fetched,
+            )
+            val m = measured ?: return model
+            val humidity = m.humidity ?: model.humidity
+            return Weather(
+                offset, m.temp,
+                // What the model says it feels like, moved by the difference in what was measured. That keeps the sun in it.
+                model.feels + steadman(m.temp, humidity.toFloat(), m.wind) - steadman(model.temp, model.humidity.toFloat(), model.wind),
+                model.code, model.cloud, model.mm, humidity, m.pressure ?: model.pressure, m.wind, m.gust, m.from ?: model.windFrom,
+                hours, days, aqi, kp, fetched, m,
             )
         }
     }

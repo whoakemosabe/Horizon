@@ -1,7 +1,7 @@
 // The rain and wind map. The app draws all controls and calls H; this page answers through App.
 import { Map as Chart, addProtocol, setWorkerUrl } from 'maplibre-gl'
 import { style } from './style.js'
-import { HOUR, area, areaFor, hour, mm, run, startThread } from './forecast.js'
+import { HOUR, area, areaFor, hour, mm, movement, run, startThread } from './forecast.js'
 import { kept as keep, recall, remember, tidyBase, tidyData, tries } from './keep.js'
 import { CLOUDY, Field, RAINY } from './field.js'
 import { Streaks } from './streaks.js'
@@ -141,7 +141,7 @@ function pump() {
     store.set(q.key, slot)
     hour(q.kind, q.win, q.hour, q.first).then((data) => {
       failed = 0
-      if (q.win === win) { slot.data = data; draw() }
+      if (q.win === win) { slot.data = data; if (q.kind === 'rain') link(q.hour); draw() }
     }, (e) => {
       console.warn(e)
       if (q.win === win) store.delete(q.key)
@@ -149,6 +149,17 @@ function pump() {
       clearTimeout(again)
       again = setTimeout(draw, 5000)
     }).finally(() => { busy--; pump(); state() })
+  }
+}
+/** Finds the movement to the hours next to a new one. */
+const moves = new WeakMap()
+function link(h) {
+  if (still) return
+  for (const t of [h, h - HOUR]) {
+    const A = get('rain', t), B = get('rain', t + HOUR)
+    if (!A || !B || moves.has(A)) continue
+    moves.set(A, null)
+    movement(win, t, A, B).then((f) => { if (f) { moves.set(A, f); map.triggerRepaint(); draw() } }, () => {})
   }
 }
 let loading
@@ -236,7 +247,7 @@ function draw() {
     if (o !== drawn) map.setPaintProperty('blind', 'raster-opacity', drawn = o)
   }
   const rainy = pair('rain', rainAt(time)), windy = pair('wind', windAt(time))
-  if (rainy) field.show(win, ...rainy)
+  if (rainy) field.show(win, ...rainy, rainy[0] !== rainy[1] ? moves.get(rainy[0]) : null)
   field.alpha = !radar && showRain && rainy ? 1 : 0
   const cloudy = showCloud && pair('cloud', windAt(time))
   if (cloudy) cover.show(win, ...cloudy)

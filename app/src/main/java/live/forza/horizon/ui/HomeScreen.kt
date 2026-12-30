@@ -99,6 +99,7 @@ import live.forza.horizon.data.Card
 import live.forza.horizon.data.Prefs
 import live.forza.horizon.data.Store
 import live.forza.horizon.data.Sun
+import live.forza.horizon.data.clock
 import live.forza.horizon.data.codeLabel
 import live.forza.horizon.data.degrees
 import live.forza.horizon.notify.Notifier
@@ -119,6 +120,7 @@ fun HomeScreen() {
     var cities by remember { mutableStateOf(false) }
     var settings by rememberSaveable { mutableStateOf(false) }
     var map by rememberSaveable { mutableStateOf(false) }
+    var opened by rememberSaveable { mutableStateOf<Card?>(null) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) scope.launch { store.refresh(15) }
     }
@@ -140,7 +142,8 @@ fun HomeScreen() {
     val state = remember { mutableStateOf<SkyState?>(null) }
     if (spot != null && weather != null) {
         val s = state.value ?: SkyState(spot, weather).also { state.value = it }
-        WeatherScreen(s, store, settings || map, { cities = true }, { map = true }) { settings = true }
+        WeatherScreen(s, store, settings || map || opened != null, { cities = true }, { map = true }, { opened = it }) { settings = true }
+        opened?.let { c -> key(c) { Details(c, s, s.cards[1 + c.ordinal]) { opened = null } } }
     } else Column(
         Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF0B1A3C), Color(0xFF2B4C77)))).padding(28.dp),
         Arrangement.Center, Alignment.CenterHorizontally,
@@ -166,7 +169,7 @@ fun HomeScreen() {
 }
 
 @Composable
-private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCities: () -> Unit, openMap: () -> Unit, openSettings: () -> Unit) =
+private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCities: () -> Unit, openMap: () -> Unit, openCard: (Card) -> Unit, openSettings: () -> Unit) =
     BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF0A1428))) {
     val dp = LocalDensity.current.density
     val screen = maxHeight
@@ -198,14 +201,20 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
         val pace = Pace()
         var last = 0L
         var clock = 0f
+        var woke = 0L
         while (true) withFrameNanos { now ->
             if (last == 0L) last = now
             val dt = (now - last) / 1e9f
             // The sky moves at up to 60 frames a second; scrolling runs at the screen's own rate.
             // With reduced motion it drops to 10, unless something is changing.
-            if (dt > if (calm && state.moving <= 0) .1f else .0135f) {
+            // When nothing falls, turns or gets touched, 30 a second look the same and cost half.
+            val busy = state.moving > 0 || state.falling || state.touch != null || scroll.isScrollInProgress || band.pull != 0f
+            val fast = busy || now - woke < 1_500_000_000L
+            if (dt > if (calm && state.moving <= 0) .1f else if (fast) .0135f else .030f) {
+                if (busy) woke = now
                 last = now
-                if (!calm) pace.frame(dt)
+                // Only full speed says how fast the phone is.
+                if (!calm && fast) pace.frame(dt)
                 state.step(dt.coerceAtMost(if (calm) .12f else .04f), scroll.value - band.pull, calm)
                 clock += dt
                 if (clock > 30) { clock = 0f; state.now = System.currentTimeMillis() / 1000.0 }
@@ -311,7 +320,7 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
             val rows = cardRows(Prefs.order.filter { it !in Prefs.hidden })
 
             @Composable
-            fun Glass(id: Int, row: Int, modifier: Modifier = Modifier.fillMaxWidth(), content: @Composable () -> Unit) {
+            fun Glass(id: Int, row: Int, modifier: Modifier = Modifier.fillMaxWidth(), onClick: (() -> Unit)? = null, content: @Composable () -> Unit) {
                 // Cards rise into place one after the other.
                 val rise = remember { Animatable(if (calm) 0f else 160f + row.coerceAtMost(6) * 45f) }
                 DisposableEffect(id) { onDispose { state.cards.remove(id) } }
@@ -329,7 +338,8 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
                             val p = it.positionInRoot()
                             state.cards[id] = Rect(p.x, p.y, p.x + it.size.width, p.y + it.size.height)
                         }
-                        .glass(backdrop, lens = true),
+                        .glass(backdrop, lens = true)
+                        .then(if (onClick == null) Modifier else Modifier.clickable(null, null, onClickLabel = "Open", role = Role.Button) { Feel.tap(); onClick() }),
                 ) { content() }
             }
 
@@ -342,15 +352,15 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
             ) Glass(0, 0) { UpdateCard(update) }
             rows.forEachIndexed { row, cards ->
                 key(cards.joinToString()) {
-                    if (!cards[0].small) Glass(1 + cards[0].ordinal, row) { CardContent(cards[0], state, openMap) }
+                    if (!cards[0].small) Glass(1 + cards[0].ordinal, row, onClick = { openCard(cards[0]) }.takeIf { cards[0] in opens }) { CardContent(cards[0], state, openMap) }
                     else Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        for (c in cards) Glass(1 + c.ordinal, row, Modifier.weight(1f).height(184.dp)) { CardContent(c, state, openMap) }
+                        for (c in cards) Glass(1 + c.ordinal, row, Modifier.weight(1f).height(184.dp), { openCard(c) }.takeIf { c in opens }) { CardContent(c, state, openMap) }
                     }
                 }
             }
             val age = ((state.now - state.weather.fetched / 1000) / 60).toInt().coerceAtLeast(0)
             Text(
-                store.problem ?: if (store.loading) "Updating" else "Open-Meteo, updated " + if (age < 1) "just now" else "$age min ago",
+                store.problem ?: if (store.loading) "Updating" else "Forecast by Open-Meteo, updated " + if (age < 1) "just now" else "$age min ago",
                 Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp, bottom = 24.dp + bottom),
                 color = Soft, fontSize = 13.sp, textAlign = TextAlign.Center,
             )
@@ -490,13 +500,13 @@ private fun Hero(state: SkyState, progress: () -> Float, scroll: () -> Float, pu
     for ((i, line) in listOf(
         "Feels like ${degrees(state.weather.feels)}",
         "High ${degrees(today.high)}   Low ${degrees(today.low)}",
-    ).withIndex()) Text(
+    ).plus(listOfNotNull(state.weather.measured?.let { "Measured ${clock(it.time, state.weather.offset)}, ${it.name}" })).withIndex()) Text(
         line,
         Modifier.padding(start = 22.dp).graphicsLayer {
             translationY = (265 + i * 25 + pull() / dp * (.40f + i * .04f)) * dp - scroll() * .5f
             alpha = 1 - smooth(0f, .45f, progress())
         },
-        color = Color.White.copy(.93f), fontWeight = FontWeight.Medium, style = glow,
+        color = Color.White.copy(if (i == 2) .80f else .93f), fontSize = if (i == 2) 13.sp else 16.sp, fontWeight = FontWeight.Medium, style = glow, maxLines = 1,
     )
 }
 

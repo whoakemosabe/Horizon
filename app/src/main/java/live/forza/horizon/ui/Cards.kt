@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -50,6 +51,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
@@ -57,9 +59,9 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -81,6 +83,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import live.forza.horizon.data.Curve
 import live.forza.horizon.data.Day
 import live.forza.horizon.data.Prefs
 import live.forza.horizon.data.Sky
@@ -135,21 +138,43 @@ fun HoursCard(state: SkyState) {
         val code = if (it == 0) w.code else w.hour(t).code
         painterResource(codeIcon(code, Sun.height(state.spot, t) < 0))
     }
+    val arrow = rememberVectorPainter(Icons.NavigationArrow)
     val bold = TextStyle(color = Color.White, fontFamily = Hanken, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     val plain = TextStyle(color = Soft, fontFamily = Hanken, fontSize = 13.sp)
+    val show = Prefs.curve
+    // The new curve grows out of the floor.
+    val grow = remember { Animatable(1f) }
+    LaunchedEffect(show) {
+        if (grow.value < 1f || grow.targetValue == 1f) { grow.snapTo(.25f); grow.animateTo(1f, spring(.72f, 260f)) }
+    }
 
-    Column(Modifier.padding(vertical = 16.dp)) {
-        Box(Modifier.padding(horizontal = 18.dp)) {
-            CardTitle(Icons.Clock, "Next 24 hours") {
-                if (state.ahead > .08f) Text(clock(state.time, w.offset), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    /** What the curve says at a moment, in words. */
+    fun says(t: Double) = when (show) {
+        Curve.Temp -> degrees(w.tempAt(t, state.now))
+        Curve.Rain -> w.hour(t).let { if (it.mm < .05f) "Dry" else rainText(it.mm) }
+        Curve.Wind -> "${windNumber(w.windAt(t, state.now))}, gusts ${windText(w.gustAt(t, state.now))}"
+    }
+
+    Column(Modifier.padding(top = 10.dp, bottom = 16.dp)) {
+        Row(Modifier.padding(start = 18.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (state.ahead > .08f) Text(
+                "${clock(state.time, w.offset)}   ${says(state.time)}", Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+            ) else Box(Modifier.weight(1f)) { CardTitle(Icons.Clock, "Next 24 hours") }
+            for ((c, icon) in listOf(Curve.Temp to Icons.ThermometerSimple, Curve.Rain to Icons.Drop, Curve.Wind to Icons.Wind)) Box(
+                Modifier.size(44.dp, 40.dp).selectable(show == c, null, null, role = Role.Tab) { if (show != c) { Feel.tap(); Prefs.curve = c } },
+                Alignment.Center,
+            ) {
+                Box(Modifier.size(38.dp, 30.dp).background(Color.White.copy(if (show == c) .24f else 0f), RoundedRectangle(15.dp)), Alignment.Center) {
+                    Icon(icon, c.label, Modifier.size(18.dp), tint = if (show == c) Color.White else Soft)
+                }
             }
         }
         Canvas(
             Modifier
-                .padding(top = 12.dp)
+                .padding(top = 8.dp)
                 .fillMaxWidth()
                 .height(140.dp)
-                .semantics { contentDescription = "Temperature for the next 24 hours. Drag to see each hour." }
+                .semantics { contentDescription = "${show.label} for the next 24 hours. Drag to see each hour." }
                 .pointerInput(Unit) {
                     fun at(x: Float) = ((x - 26.dp.toPx()) / (size.width - 52.dp.toPx())).coerceIn(0f, 1f) * 24
                     var last = 0
@@ -165,45 +190,100 @@ fun HoursCard(state: SkyState) {
                             val from = state.now + last * 3600.0
                             last = h.roundToInt()
                             val to = state.now + last * 3600.0
-                            // Sunrise and sunset click; other hours tick harder when the temperature moves faster.
+                            val live = state.weather
+                            val change1 = when (Prefs.curve) {
+                                Curve.Temp -> abs(live.tempAt(to, state.now) - live.tempAt(from, state.now)) * .5f
+                                Curve.Rain -> live.hour(to).mm * .4f
+                                Curve.Wind -> abs(live.gustAt(to, state.now) - live.gustAt(from, state.now)) * .15f
+                            }
+                            // Sunrise and sunset click; other hours tick harder when more changes.
                             if ((Sun.height(state.spot, from) < 0) != (Sun.height(state.spot, to) < 0)) Feel.mark()
-                            else Feel.notch((.25f + abs(state.weather.tempAt(to, state.now) - state.weather.tempAt(from, state.now)) * .5f).coerceAtMost(.8f))
+                            else Feel.notch((.25f + change1).coerceAtMost(.8f))
                         }
                         scope.launch { ahead.animateTo(h, spring(.9f, 900f)) }
                     }
                 },
         ) {
             val base = state.now
-            fun temp(u: Float) = w.tempAt(base + u * 3600, state.now)
-            val temps = FloatArray(97) { temp(it / 4f) }
-            val lo = temps.min(); val hi = temps.max()
             val inset = 26.dp.toPx()
-            fun x(u: Float) = inset + u / 24 * (size.width - 2 * inset)
-            fun y(u: Float) = 88.dp.toPx() - (temp(u) - lo) / (hi - lo).coerceAtLeast(2f) * 32.dp.toPx()
             val floor = 114.dp.toPx()
-            val curve = smoothPath((0..24).map { Offset(x(it.toFloat()), y(it.toFloat())) })
-            val area = Path().apply { addPath(curve); lineTo(x(24f), floor); lineTo(x(0f), floor); close() }
-            drawPath(area, Brush.verticalGradient(listOf(Color.White.copy(.32f), Color.Transparent), 50.dp.toPx(), floor))
-            drawPath(curve, Color.White, style = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round))
+            fun x(u: Float) = inset + u / 24 * (size.width - 2 * inset)
+            fun value(u: Float) = when (show) {
+                Curve.Temp -> w.tempAt(base + u * 3600, base)
+                Curve.Rain -> w.hour(base + u * 3600).mm
+                Curve.Wind -> w.gustAt(base + u * 3600, base)
+            }
+            val all = FloatArray(97) { value(it / 4f) }
+            val lo = if (show == Curve.Temp) all.min() else 0f
+            val hi = if (show == Curve.Temp) maxOf(all.max(), lo + 2) else maxOf(all.max(), if (show == Curve.Rain) 2f else 12f)
+            fun y(v: Float): Float {
+                val k = (v - lo) / (hi - lo)
+                val top = if (show == Curve.Temp) 88.dp.toPx() - k * 32.dp.toPx() else 112.dp.toPx() - k * 58.dp.toPx()
+                return floor - (floor - top) * grow.value
+            }
+            fun line(of: (Float) -> Float) = smoothPath((0..24).map { Offset(x(it.toFloat()), y(of(it.toFloat()))) })
+            fun fill(curve: Path, alpha: Float) = drawPath(
+                Path().apply { addPath(curve); lineTo(x(24f), floor); lineTo(x(0f), floor); close() },
+                Brush.verticalGradient(listOf(Color.White.copy(alpha), Color.Transparent), 50.dp.toPx(), floor),
+            )
+            val stroke = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round)
+            when (show) {
+                Curve.Temp -> line(::value).let { fill(it, .32f); drawPath(it, Color.White, style = stroke) }
+                // Gusts are the soft shape, the wind itself is the line inside.
+                Curve.Wind -> {
+                    line(::value).let { fill(it, .34f); drawPath(it, Color.White.copy(.55f), style = Stroke(1.5.dp.toPx(), cap = StrokeCap.Round)) }
+                    drawPath(line { w.windAt(base + it * 3600, base) }, Color.White, style = stroke)
+                }
+                Curve.Rain -> {
+                    val wide = (x(1f) - x(0f)) * .62f
+                    for (h in 0..24) {
+                        val hour = w.hour(base + h * 3600)
+                        val top = if (hour.mm < .05f) floor - 2.dp.toPx() else minOf(y(hour.mm), floor - 5.dp.toPx())
+                        drawRoundRect(
+                            if (hour.mm < .05f) Color.White.copy(.28f) else if (Sky.of(hour.code) == Sky.Snow) Color(0xFFC4ECFF) else Color(0xFF54BDFF),
+                            Offset(x(h.toFloat()) - wide / 2, top), Size(wide, floor - top), CornerRadius(minOf(wide / 2, 3.dp.toPx())),
+                        )
+                    }
+                }
+            }
             steps.forEachIndexed { i, h ->
                 val u = h.toFloat()
-                val s = 27.dp.toPx()
-                translate(x(u) - s / 2, -3.dp.toPx()) { with(icons[i]) { draw(Size(s, s)) } }
-                val t = measurer.measure(degrees(temp(u)), bold)
-                drawText(t, topLeft = Offset(x(u) - t.size.width / 2, y(u) - 10.dp.toPx() - t.size.height))
+                if (show == Curve.Wind) {
+                    val from = if (h == 0) w.windFrom else w.hour(base + u * 3600).from
+                    val s = 16.dp.toPx()
+                    // The arrow points where the wind goes. The icon itself points up and left.
+                    if (from != null) translate(x(u) - s / 2, 3.dp.toPx()) { rotate(from + 225, Offset(s / 2, s / 2)) { with(arrow) { draw(Size(s, s)) } } }
+                } else {
+                    val s = 27.dp.toPx()
+                    translate(x(u) - s / 2, -3.dp.toPx()) { with(icons[i]) { draw(Size(s, s)) } }
+                }
+                val v = value(u)
+                val text = when (show) {
+                    Curve.Temp -> degrees(v)
+                    Curve.Rain -> if (v < .05f) "" else rainText(v).substringBefore(' ')
+                    Curve.Wind -> windNumber(v)
+                }
+                val t = measurer.measure(text, bold)
+                val above = if (show == Curve.Temp) 10.dp.toPx() else 4.dp.toPx()
+                drawText(t, topLeft = Offset(x(u) - t.size.width / 2, (y(v) - above - t.size.height).coerceAtLeast(24.dp.toPx())), alpha = grow.value.coerceIn(0f, 1f))
                 val l = measurer.measure(if (h == 0) "Now" else hourLabel(hourOf(base + u * 3600, w.offset)), plain)
                 drawText(l, topLeft = Offset(x(u) - l.size.width / 2, 120.dp.toPx()))
             }
             val u = state.ahead
-            drawLine(Color.White.copy(.6f), Offset(x(u), y(u)), Offset(x(u), floor), 1.5.dp.toPx())
-            drawCircle(Color(0xFF23385A), 8.5.dp.toPx(), Offset(x(u), y(u)))
-            drawCircle(Color.White, 6.dp.toPx(), Offset(x(u), y(u)))
+            val dot = when (show) {
+                Curve.Temp -> y(value(u))
+                Curve.Wind -> y(w.windAt(base + u * 3600, base))
+                Curve.Rain -> floor
+            }
+            drawLine(Color.White.copy(.6f), Offset(x(u), if (show == Curve.Rain) 50.dp.toPx() else dot), Offset(x(u), floor), 1.5.dp.toPx(), alpha = if (show == Curve.Rain && u < .05f) 0f else 1f)
+            drawCircle(Color(0xFF23385A), 8.5.dp.toPx(), Offset(x(u), dot))
+            drawCircle(Color.White, 6.dp.toPx(), Offset(x(u), dot))
         }
     }
 }
 
 /** A smooth line through every point that never swings past them. */
-private fun smoothPath(p: List<Offset>, path: Path = Path(), start: Boolean = true): Path {
+internal fun smoothPath(p: List<Offset>, path: Path = Path(), start: Boolean = true): Path {
     if (start) path.moveTo(p[0].x, p[0].y) else path.lineTo(p[0].x, p[0].y)
     val slope = List(p.size - 1) { (p[it + 1].y - p[it].y) / (p[it + 1].x - p[it].x) }
     fun tangent(i: Int): Float {
@@ -218,8 +298,8 @@ private fun smoothPath(p: List<Offset>, path: Path = Path(), start: Boolean = tr
     return path
 }
 
-private val Warm = Color(0xFFFFE08A)
-private val Cold = Color(0xFF8FD0FF)
+internal val Warm = Color(0xFFFFE08A)
+internal val Cold = Color(0xFF8FD0FF)
 
 @Composable
 fun DaysCard(state: SkyState) {

@@ -62,7 +62,7 @@ class Store private constructor(val context: Context) {
         }
         for (s in spots) runCatching {
             val o = JSONObject(File(files, s.id).readText())
-            weather[s.id] = Weather.parse(o.getString("f"), o.optString("a").ifEmpty { null }, o.optDouble("k", 0.0).toFloat(), o.getLong("t"))
+            weather[s.id] = Weather.parse(o.getString("f"), o.optString("a").ifEmpty { null }, o.optDouble("k", 0.0).toFloat(), o.getLong("t"), o.optJSONObject("m")?.let(Measured::of))
         }
     }
 
@@ -134,12 +134,13 @@ class Store private constructor(val context: Context) {
                 coroutineScope {
                     val at = "latitude=${s.lat}&longitude=${s.lon}&timezone=auto"
                     val f = async { get("$FORECAST&$at") }
-                    val a = async { runCatching { get("https://air-quality-api.open-meteo.com/v1/air-quality?current=european_aqi&$at") }.getOrNull() }
+                    val a = async { runCatching { get("https://air-quality-api.open-meteo.com/v1/air-quality?current=european_aqi&hourly=european_aqi&forecast_days=5&timeformat=unixtime&$at") }.getOrNull() }
                     val k = async { runCatching { kp(get("https://services.swpc.noaa.gov/json/planetary_k_index_1m.json")) }.getOrDefault(0f) }
                     val t = System.currentTimeMillis()
-                    val out = Weather.parse(f.await(), a.await(), k.await(), t)
+                    val m = runCatching { measure(s, JSONObject(f.await()).optDouble("elevation", 0.0)) }.getOrNull()
+                    val out = Weather.parse(f.await(), a.await(), k.await(), t, m)
                     File(files, s.id).writeText(
-                        JSONObject().put("f", f.await()).put("a", a.await() ?: "").put("k", k.await().toDouble()).put("t", t).toString(),
+                        JSONObject().put("f", f.await()).put("a", a.await() ?: "").put("k", k.await().toDouble()).put("t", t).putOpt("m", m?.json()).toString(),
                     )
                     out
                 }
@@ -150,6 +151,21 @@ class Store private constructor(val context: Context) {
         } catch (_: Exception) {
             problem = if (weather[s.id] == null) "Could not get the weather. Check your connection." else "Could not update. This is the last forecast."
         }
+    }
+
+    /** What the best station near a place reads now. Only Iceland has them here. */
+    private fun measure(s: Spot, ground: Double): Measured? {
+        if (!Warning.near(s)) return null
+        val file = File(files, STATIONS)
+        // Stations come and go slowly, so the list is good for two weeks.
+        if (System.currentTimeMillis() - file.lastModified() > 14 * 86_400_000L) {
+            val list = runCatching { get("$STATION/stations?active=true&station_type=sj") }.getOrNull()
+            if (list != null) file.writeText(list)
+        }
+        if (!file.exists()) return null
+        val best = Station.near(Station.list(file.readText()), s, ground)
+        if (best.isEmpty()) return null
+        return Station.read(get("$STATION/observations/aws/10min/latest?" + best.joinToString("&") { "station_id=${it.id}" }), best, System.currentTimeMillis() / 1000.0)
     }
 
     private fun kp(json: String): Float {
@@ -258,10 +274,12 @@ class Store private constructor(val context: Context) {
 
     companion object {
         private const val IMO = "https://api.vedur.is/cap/v1/capbroker"
+        private const val STATION = "https://api.vedur.is/weather"
+        private const val STATIONS = "stations.json"
         private const val WARNINGS = "warnings.json"
         private const val FORECAST = "https://api.open-meteo.com/v1/forecast?wind_speed_unit=ms&timeformat=unixtime&forecast_days=7" +
             "&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m" +
-            "&hourly=temperature_2m,weather_code,cloud_cover,precipitation,uv_index,visibility,dew_point_2m,pressure_msl,wind_gusts_10m,wind_speed_10m,wind_direction_10m,snow_depth" +
+            "&hourly=temperature_2m,weather_code,cloud_cover,precipitation,uv_index,visibility,dew_point_2m,pressure_msl,wind_gusts_10m,wind_speed_10m,wind_direction_10m,apparent_temperature,relative_humidity_2m,snow_depth" +
             "&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,wind_speed_10m_max,precipitation_sum"
 
         @SuppressLint("StaticFieldLeak") // holds the application context only

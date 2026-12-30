@@ -89,6 +89,9 @@ class SkyState(spot: Spot, weather: Weather) {
     var moving = 3f
         private set
 
+    /** Rain, snow or lightning: these need every frame. */
+    val falling get() = rain > .03f || snow > .03f || storm > .03f
+
     fun step(dt: Float, at: Float, calm: Boolean) {
         val scroll = if (calm) 0f else at
         moving = if (ahead > 0) 1.5f else moving - dt

@@ -1,6 +1,8 @@
 package live.forza.horizon
 
+import live.forza.horizon.data.Card
 import live.forza.horizon.data.Level
+import live.forza.horizon.data.Measured
 import live.forza.horizon.data.Moon
 import live.forza.horizon.data.Prefs
 import live.forza.horizon.data.Sky
@@ -11,6 +13,7 @@ import live.forza.horizon.data.windText
 import live.forza.horizon.notify.Alerts
 import live.forza.horizon.notify.Kind
 import live.forza.horizon.data.Spot
+import live.forza.horizon.data.Station
 import live.forza.horizon.data.Sun
 import live.forza.horizon.data.Warning
 import live.forza.horizon.data.Weather
@@ -18,6 +21,8 @@ import live.forza.horizon.data.clock
 import live.forza.horizon.data.compassName
 import live.forza.horizon.data.degrees
 import live.forza.horizon.ui.MapTime
+import live.forza.horizon.ui.metrics
+import live.forza.horizon.ui.opens
 import live.forza.horizon.update.Updater
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -170,5 +175,35 @@ class HorizonTest {
         assertEquals(24, w.hoursOf(w.days[1], midnight.toDouble()).size)
         assertEquals(4, w.hoursOf(w.days[0], midnight + 20.5 * 3600).size)
         assertNull(w.hours[0].wind) // a forecast saved by an older version
+    }
+
+    @Test fun `the best station is read`() {
+        val all = Station.list(
+            """[{"station":1,"name":"Airport","lat":64.13,"lon":-21.94,"ele":14.0},{"station":2,"name":"Hill","lat":64.15,"lon":-21.95,"ele":500.0},
+            {"station":3,"name":"Roof","lat":64.151,"lon":-21.941,"ele":20.0},{"station":4,"name":"Far","lat":65.7,"lon":-18.1,"ele":20.0}]""",
+        )
+        val best = Station.near(all, home, 20.0)
+        assertEquals(listOf("Roof", "Airport"), best.map { it.name })
+        fun row(id: Int, time: String, t: String) = """{"station":$id,"time":"$time","t":$t,"f":9.1,"fg":15.5,"d":350,"rh":78,"p":1002.5}"""
+        val now = midnight + 43500.0 // 12:05
+        // The roof has no temperature, so the airport it is.
+        val m = Station.read("[${row(3, "2026-12-29T12:00:00", "null")},${row(1, "2026-12-29T12:00:00", "0.6")}]", best, now)!!
+        assertEquals("Airport", m.name)
+        assertNull(Station.read("[${row(1, "2026-12-29T10:00:00", "0.6")}]", best, now)) // too old
+        assertNull(Station.read("[${row(1, "6998-12-31T00:00:00", "0.6")}]", best, now)) // this really happens
+
+        val w = Weather.parse(forecast(), null, 0f, 0, Measured.of(m.json()))
+        assertEquals(.6f, w.temp)
+        assertEquals(15.5f, w.gust)
+        assertEquals(.6f, w.tempAt(now, now), .01f)
+        assertEquals(9.1f, w.windAt(now, now), .01f)
+        // Model: 1.0 degrees, 8 m/s, feels -5.6. Colder and windier must feel colder, and by a sane amount.
+        assertTrue(w.feels in -7.5f..-6f)
+    }
+
+    @Test fun `opened cards say something sane`() {
+        val w = Weather.parse(forecast(), null, 0f, 0)
+        for (c in opens - Card.Sun) for (m in metrics(c, w, midnight + 3600.0)) assertTrue(m.line, m.line.endsWith("."))
+        assertEquals("Strongest at 23:00, gusts reach 21.", metrics(Card.Wind, w, midnight + 3600.0)[0].line)
     }
 }

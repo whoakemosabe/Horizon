@@ -20,6 +20,9 @@ enum class Card(val title: String, val small: Boolean = false) {
     Tips("Before you go out"),
 }
 
+/** What the 24-hour curve shows. */
+enum class Curve(val label: String) { Temp("Temperature"), Rain("Rain"), Wind("Wind") }
+
 /** Everything in Settings. Reading a value in the UI keeps it up to date; writing one saves it. */
 object Prefs {
     private var disk: SharedPreferences? = null
@@ -71,6 +74,7 @@ object Prefs {
     /** Always holds every card once, also after an update adds a new one. */
     var order: List<Card> by Saved("s_order", Card.entries.toList(), { withNew(cards(it)) }, { l -> l.joinToString(",") { it.name } })
     var hidden: Set<Card> by Saved("s_hidden", emptySet(), { cards(it).toSet() }, { l -> l.joinToString(",") { it.name } })
+    var curve by pick("s_curve", Curve.Temp)
     var mapRain by flag("s_map_rain", true)
     var mapWind by flag("s_map_wind", true)
     var mapCloud by flag("s_map_cloud", false)

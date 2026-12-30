@@ -385,7 +385,7 @@ private fun SourcesPage() {
     fun browse(url: String) = runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     Section("Weather data") {
         Link("Open-Meteo", "CC BY 4.0") { browse("https://open-meteo.com/") }
-        Link("Icelandic Met Office warnings", "CC BY 4.0") { browse("https://en.vedur.is/") }
+        Link("Icelandic Met Office, stations and warnings", "CC BY 4.0") { browse("https://en.vedur.is/") }
         Link("RainViewer radar", "Personal use") { browse("https://www.rainviewer.com/") }
         Link("Danish weather model, by DMI", "CC BY 4.0") { browse("https://www.dmi.dk/") }
         Link("OpenStreetMap", "ODbL") { browse("https://www.openstreetmap.org/copyright") }

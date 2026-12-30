@@ -7,12 +7,15 @@ export class Streaks {
   constructor(map, canvas) {
     this.map = map; this.canvas = canvas; this.pen = canvas.getContext('2d')
     this.fit()
-    map.on('move', () => { this.moved = true })
+    this.used = 0
+    addEventListener('pointerdown', () => { this.used = performance.now() })
+    map.on('move', () => { this.moved = true; this.used = performance.now() })
     map.on('resize', () => this.fit())
     let last = 0
     const loop = (now) => {
       requestAnimationFrame(loop)
-      if (now - last < 14) return
+      // Smooth while the map is used. After a while half as many frames look the same and cost half.
+      if (now - last < (now - this.used < 12000 ? 14 : 30)) return
       const dt = Math.min(.05, (now - last) / 1000)
       last = now
       this.frame(dt)

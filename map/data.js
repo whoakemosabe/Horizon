@@ -1,5 +1,6 @@
 // Reads the weather model files that Open-Meteo publishes, on its own thread so the map never waits for it.
 import { OmDataType, OmFileReader } from '@openmeteo/file-reader'
+import { flow } from './flow.js'
 
 const RAD = Math.PI / 180
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v))
@@ -130,6 +131,11 @@ async function cloud(q) {
 
 self.onmessage = async ({ data: q }) => {
   if (q.wasm) { wasm = q.wasm; return }
+  if (q.kind === 'flow') {
+    const value = flow(q.A, q.B, q.w, q.h, q.far)
+    self.postMessage({ id: q.id, value }, [value.uv.buffer])
+    return
+  }
   try {
     const value = await ({ rain, wind, air, cloud })[q.kind](q)
     self.postMessage({ id: q.id, value }, Object.values(value).filter((x) => x.buffer).map((x) => x.buffer))

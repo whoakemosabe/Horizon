@@ -7,7 +7,7 @@ void main() { uv = q; gl_Position = m * vec4(p, 0., 1.); }`
 
 const HEAD = `#version 300 es
 precision highp float;
-uniform sampler2D a, b; uniform float mixed, alpha; uniform vec2 size;
+uniform sampler2D a, b, c; uniform float mixed, alpha; uniform vec2 size; uniform vec4 grid; uniform vec2 nodes;
 in vec2 uv; out vec4 color;
 // A smooth curve through the cells instead of straight lines between them.
 vec2 soft(sampler2D s, vec2 at) {
@@ -19,6 +19,8 @@ vec2 soft(sampler2D s, vec2 at) {
   return g0.y * (g0.x * texture(s, h0).rg + g1.x * texture(s, vec2(h1.x, h0.y)).rg)
        + g1.y * (g0.x * texture(s, vec2(h0.x, h1.y)).rg + g1.x * texture(s, h1).rg);
 }
+// The movement from the first hour to the second at a place. Zero where it is not known.
+vec2 go(vec2 at) { return nodes.x < 1. ? vec2(0.) : texture(c, (clamp((at - grid.xy) / (grid.zw - grid.xy), 0., 1.) * (nodes - 1.) + .5) / nodes).rg; }
 void trim() { if (uv.x < 0. || uv.y < 0. || uv.x > 1. || uv.y > 1.) discard; }
 `
 export const RAINY = `
@@ -28,14 +30,14 @@ const int RAIN[10] = int[10](0x9adcee, 0x88ddee, 0x00a3e0, 0x0077aa, 0x005588, 0
 const int SNOW[10] = int[10](0xbfffff, 0xb2f2ff, 0x9fdfff, 0x85c5ff, 0x6bacff, 0x528fff, 0x3f7fff, 0x2f6cf0, 0x2457d8, 0x1b45bd);
 void main() {
   trim();
-  vec2 c = mix(soft(a, uv), soft(b, uv), mixed);
-  float dbz = c.r * 70. - 10.;
+  vec2 f0 = go(uv), k0 = mix(soft(a, uv - f0 * mixed), soft(b, uv + f0 * (1. - mixed)), mixed);
+  float dbz = k0.r * 70. - 10.;
   float k = clamp((dbz - 10.) / 5., 0., 8.999);
   int i = int(k); float f = k - float(i);
   vec3 wet = mix(rgb(RAIN[i]), rgb(RAIN[i + 1]), f), white = mix(rgb(SNOW[i]), rgb(SNOW[i + 1]), f);
   float on = smoothstep(7., 17., dbz) * mix(.72, .92, smoothstep(15., 30., dbz)) * alpha;
   vec2 edge = smoothstep(0., .02, uv) * smoothstep(0., .02, 1. - uv);
-  color = vec4(mix(wet, white, smoothstep(.35, .65, c.g)), 1.) * on * edge.x * edge.y;
+  color = vec4(mix(wet, white, smoothstep(.35, .65, k0.g)), 1.) * on * edge.x * edge.y;
 }`
 
 /** Thin cloud is a haze, a closed cover is nearly white. */
@@ -52,8 +54,9 @@ export class Field {
   alpha = 0; mixed = 0
   want = [null, null]; have = [null, null]
 
-  /** Shows a mix of two hours of one window. Each hour is { px }. */
-  show(win, a, b, mixed) {
+  /** Shows a mix of two hours of one window. Each hour is { px }. [move] says how the first becomes the second. */
+  show(win, a, b, mixed, move = null) {
+    this.move = move
     if (win !== this.win) { this.win = win; this.mesh = null }
     this.want = [a, b]; this.mixed = mixed
   }
@@ -68,15 +71,16 @@ export class Field {
     }
     const g = this.program = gl.createProgram()
     gl.attachShader(g, part(gl.VERTEX_SHADER, VERT)); gl.attachShader(g, part(gl.FRAGMENT_SHADER, HEAD + this.look)); gl.linkProgram(g)
-    this.at = Object.fromEntries(['m', 'a', 'b', 'mixed', 'alpha', 'size'].map((n) => [n, gl.getUniformLocation(g, n)]))
+    this.at = Object.fromEntries(['m', 'a', 'b', 'c', 'mixed', 'alpha', 'size', 'grid', 'nodes'].map((n) => [n, gl.getUniformLocation(g, n)]))
     this.points = gl.createBuffer(); this.order = gl.createBuffer(); this.array = gl.createVertexArray()
-    this.pictures = [0, 1].map(() => {
+    const made = [0, 1, 2].map(() => {
       const t = gl.createTexture()
       gl.bindTexture(gl.TEXTURE_2D, t)
       for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v)
       return t
     })
-    this.have = [null, null]; this.mesh = null
+    this.moving = made.pop(); this.pictures = made
+    this.have = [null, null]; this.sent = this.mesh = null
   }
 
   // The model grid is bent compared to the map, so it is laid over a fine mesh.
@@ -122,11 +126,20 @@ export class Field {
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4)
       this.have[i] = d
     }
+    const f = this.move
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.moving)
+    if (f && this.sent !== f) {
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG16F, f.w, f.h, 0, gl.RG, gl.FLOAT, f.uv)
+      this.sent = f
+    }
     // The matrix is moved to the corner of the window first, or 32 bit numbers would make it shake.
     const m = Array.from(args.defaultProjectionData.mainMatrix), [x, y] = this.mesh
     for (let r = 0; r < 4; r++) m[12 + r] += m[r] * x + m[4 + r] * y
     gl.uniformMatrix4fv(this.at.m, false, m)
-    gl.uniform1i(this.at.a, 0); gl.uniform1i(this.at.b, 1)
+    gl.uniform1i(this.at.a, 0); gl.uniform1i(this.at.b, 1); gl.uniform1i(this.at.c, 2)
+    gl.uniform2f(this.at.nodes, f ? f.w : 0, f ? f.h : 0)
+    if (f) gl.uniform4f(this.at.grid, ...f.first, ...f.span)
     gl.uniform1f(this.at.mixed, this.mixed); gl.uniform1f(this.at.alpha, this.alpha)
     gl.uniform2f(this.at.size, this.want[0].w ?? this.win.w, this.want[0].h ?? this.win.h)
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)

@@ -297,7 +297,7 @@ private fun MapContent(m: MapModel, weather: Weather, onClose: () -> Unit) = wit
     }
 }
 
-private fun dayAndTime(t: Double, now: Double, offset: Int): String {
+internal fun dayAndTime(t: Double, now: Double, offset: Int): String {
     fun day(x: Double) = Math.floorDiv((x + offset).toLong(), 86400L)
     // Whole ten minutes: the numbers would only flicker otherwise.
     val round = (t / 600).roundToInt() * 600.0
