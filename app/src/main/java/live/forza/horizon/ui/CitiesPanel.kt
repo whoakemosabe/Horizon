@@ -8,14 +8,18 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -34,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -42,6 +47,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kyant.shapes.RoundedRectangle
@@ -53,10 +59,13 @@ import live.forza.horizon.data.Sky
 import live.forza.horizon.data.Spot
 import live.forza.horizon.data.Store
 import live.forza.horizon.data.Sun
+import live.forza.horizon.data.Warning
 import live.forza.horizon.data.Weather
 import live.forza.horizon.data.clock
 import live.forza.horizon.data.codeLabel
 import live.forza.horizon.data.degrees
+import live.forza.horizon.sky.SkyState
+import live.forza.horizon.sky.SkyView
 
 /** Your location first, then the cities you add by name. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -135,7 +144,7 @@ fun CitiesPanel(store: Store, scope: CoroutineScope, onPick: (Int) -> Unit, onCl
                         Text("Use my location", fontWeight = FontWeight.SemiBold)
                     }
                     store.spots.forEachIndexed { i, s ->
-                        CityRow(s, store.weather[s.id], i == store.index, { onPick(i); onClose() }, { removed = s to i; store.remove(s) })
+                        CityRow(s, store.weather[s.id], store.warningsAt(s, System.currentTimeMillis() / 1000.0).firstOrNull(), i == store.index, { onPick(i); onClose() }, { removed = s to i; store.remove(s) })
                     }
                     removed?.let { (s, at) ->
                         Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -150,8 +159,8 @@ fun CitiesPanel(store: Store, scope: CoroutineScope, onPick: (Int) -> Unit, onCl
 }
 
 @Composable
-private fun CityRow(s: Spot, w: Weather?, on: Boolean, pick: () -> Unit, remove: () -> Unit) {
-    val now = System.currentTimeMillis() / 1000.0
+private fun CityRow(s: Spot, w: Weather?, warning: Warning?, on: Boolean, pick: () -> Unit, remove: () -> Unit) {
+    val now = remember(w) { System.currentTimeMillis() / 1000.0 }
     val height = Sun.height(s, now)
     val wet = w != null && Sky.of(w.code) !in listOf(Sky.Clear, Sky.Cloudy)
     val colors = when {
@@ -160,23 +169,44 @@ private fun CityRow(s: Spot, w: Weather?, on: Boolean, pick: () -> Unit, remove:
         wet || (w?.cloud ?: 0f) > 80 -> listOf(Color(0xFF3A4A60), Color(0xFF6B8093))
         else -> listOf(Color(0xFF1C62B8), Color(0xFF4E9BD6))
     }
-    val shape = RoundedRectangle(22.dp)
-    Row(
-        Modifier.fillMaxWidth().height(72.dp).clip(shape).background(Brush.horizontalGradient(colors))
+    val shape = RoundedRectangle(24.dp)
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().height(94.dp).clip(shape).background(Brush.horizontalGradient(colors))
             .then(if (on) Modifier.border(2.dp, Color.White, shape) else Modifier)
-            .clickable(role = Role.Button, onClick = pick).padding(start = 18.dp, end = if (s.isHere) 18.dp else 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .clickable(role = Role.Button, onClick = pick),
     ) {
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(s.name, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                if (s.isHere) Icon(Icons.NavigationArrow, "Your location", Modifier.size(14.dp))
+        // The same scene as on the first page, drawn once. The row is a window on the top of the mountain.
+        if (w != null) {
+            val scene = remember(s, w) { SkyState(s, w).settle() }
+            val high = maxWidth * 2.2f
+            Box(Modifier.matchParentSize().wrapContentHeight(Alignment.Top, unbounded = true)) {
+                SkyView(scene, .6f, Modifier.fillMaxWidth().offset(y = high * -.205f).height(high))
             }
-            if (w != null) Text("${clock(now, w.offset)}, ${codeLabel(w.code, height < 0)}", fontSize = 14.sp, maxLines = 1)
+            Box(Modifier.matchParentSize().background(Brush.horizontalGradient(listOf(Color(0xA80A1428), Color(0x380A1428), Color(0x700A1428)))))
         }
-        if (w != null) Text(degrees(w.temp), fontSize = 30.sp)
-        if (!s.isHere) Box(Modifier.size(48.dp).clickable(role = Role.Button, onClick = remove), Alignment.Center) {
-            Icon(Icons.X, "Remove ${s.name}", Modifier.size(18.dp), tint = Soft)
+        Row(Modifier.fillMaxSize().padding(start = 18.dp, end = if (s.isHere) 18.dp else 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(s.name, Modifier.weight(1f, fill = false), fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (s.isHere) Icon(Icons.NavigationArrow, "Your location", Modifier.size(14.dp))
+                }
+                if (w != null) Text("${clock(now, w.offset)}, ${codeLabel(w.code, height < 0).lowercase()}", fontSize = 14.sp, maxLines = 1)
+                if (w != null && warning != null) Row(Modifier.padding(top = 3.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
+                    Icon(Icons.Warning, "${warning.level.label} warning", Modifier.size(14.dp), tint = Color(warning.level.color))
+                    Text(
+                        "${warning.event.lowercase().replaceFirstChar(Char::uppercase)}, ${warning.time(now, w.offset).replaceFirstChar(Char::lowercase)}",
+                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (w != null) Column(Modifier.padding(start = 10.dp), horizontalAlignment = Alignment.End) {
+                Text(degrees(w.temp), fontSize = 34.sp, lineHeight = 38.sp, fontWeight = FontWeight.Light)
+                val today = w.days.first()
+                Text("${degrees(today.high)} / ${degrees(today.low)}", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            }
+            if (!s.isHere) Box(Modifier.size(48.dp).clickable(role = Role.Button, onClick = remove), Alignment.Center) {
+                Icon(Icons.Plus, "Remove ${s.name}", Modifier.size(18.dp).rotate(45f), tint = Soft)
+            }
         }
     }
 }

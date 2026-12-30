@@ -127,6 +127,9 @@ class SkyState(spot: Spot, weather: Weather) {
         tick++
     }
 
+    /** Goes straight to how it looks now, for a picture that stands still. */
+    fun settle() = apply { step(30f, 0f, calm = true) }
+
     fun apply(shader: RuntimeShader, w: Float, h: Float) {
         val d = (height - .005f) / .085f
         fun set(name: String, v: Float) = shader.setFloatUniform(name, v)
