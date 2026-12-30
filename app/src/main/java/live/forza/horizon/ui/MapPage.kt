@@ -23,7 +23,7 @@ import org.json.JSONObject
  * layers. It is served from the app's files and can't open anything else. [hear] gets its messages.
  */
 @SuppressLint("SetJavaScriptEnabled", "ViewConstructor")
-class MapPage(context: Context, spot: Spot, still: Boolean, private val hear: (JSONObject) -> Unit) : WebView(context) {
+class MapPage(context: Context, spot: Spot, still: Boolean, extra: JSONObject = JSONObject(), private val hear: (JSONObject) -> Unit) : WebView(context) {
     private val main = Handler(Looper.getMainLooper())
     var gone = false
         private set
@@ -41,6 +41,7 @@ class MapPage(context: Context, spot: Spot, still: Boolean, private val hear: (J
         settings.allowContentAccess = false
         val start = JSONObject().put("lat", spot.lat).put("lon", spot.lon).put("name", spot.name)
             .put("zoom", if (still) 4.4 else ZOOM).put("still", still).put("calm", Prefs.calm).put("fahrenheit", Prefs.temp == TempUnit.F)
+        for (k in extra.keys()) start.put(k, extra.get(k))
         if (still) {
             // What the full map will need, so that it can open at once.
             val metrics = context.resources.displayMetrics

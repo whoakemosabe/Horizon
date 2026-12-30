@@ -16,6 +16,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,6 +41,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,10 +57,15 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -71,6 +79,7 @@ import com.kyant.shapes.RoundedRectangle
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import live.forza.horizon.data.Day
 import live.forza.horizon.data.Prefs
@@ -213,8 +222,8 @@ private val Warm = Color(0xFFFFE08A)
 private val Cold = Color(0xFF8FD0FF)
 
 @Composable
-fun DaysCard(w: Weather) {
-    val days = w.days
+fun DaysCard(state: SkyState) {
+    val days = state.weather.days
     var curve by remember { mutableStateOf(false) }
     Column(Modifier.padding(18.dp, 12.dp, 18.dp, 8.dp)) {
         CardTitle(Icons.CalendarBlank, "7 days") {
@@ -226,7 +235,7 @@ fun DaysCard(w: Weather) {
                 (fadeIn(tween(260, 90)) togetherWith fadeOut(tween(140))) using SizeTransform(clip = true) { _, _ -> spring(.82f, 320f) }
             },
             label = "days",
-        ) { if (it) DaysCurve(days) else DaysBars(days) }
+        ) { if (it) DaysCurve(days) else DaysBars(state, days) }
     }
 }
 
@@ -244,7 +253,7 @@ private fun Switcher(right: Boolean, set: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun DaysBars(days: List<Day>) {
+private fun DaysBars(state: SkyState, days: List<Day>) {
     val lo = days.minOf { it.low }; val hi = days.maxOf { it.high }
     var open by remember { mutableIntStateOf(-1) }
     Column(Modifier.padding(top = 6.dp)) {
@@ -271,11 +280,63 @@ private fun DaysBars(days: List<Day>) {
                     }
                     Text(degrees(d.high), Modifier.width(38.dp), textAlign = TextAlign.End, fontWeight = FontWeight.Medium)
                 }
+                if (open == i) DayHours(state, d)
                 if (open == i) Row(Modifier.padding(bottom = 14.dp)) {
                     Detail("Wind", windText(d.wind), Modifier.weight(1f))
                     Detail("Rain or snow", rainText(d.mm), Modifier.weight(1f))
                     val m = ((d.sunset - d.sunrise) / 60).toInt().coerceAtLeast(0)
                     Detail("Daylight", "${m / 60} h ${m % 60} min", Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+/** Every hour of one day, side by side. Another day than today starts at 6 in the morning. */
+@Composable
+private fun DayHours(state: SkyState, day: Day) {
+    val w = state.weather
+    val hours = remember(w, day) { w.hoursOf(day, state.now) }
+    if (hours.isEmpty()) return
+    val wide = 50.dp
+    val px = with(LocalDensity.current) { wide.roundToPx() }
+    val scroll = rememberScrollState(if (hours.size < 24) 0 else 6 * px)
+    var room by remember { mutableIntStateOf(0) }
+    LaunchedEffect(scroll) {
+        snapshotFlow { (scroll.value + px / 2) / px }.drop(1).collect { if (scroll.isScrollInProgress) Feel.notch(.1f) }
+    }
+    Row(
+        Modifier
+            .padding(top = 2.dp, bottom = 14.dp)
+            .fillMaxWidth()
+            .onSizeChanged { room = it.width }
+            .horizontalScroll(scroll),
+    ) {
+        hours.forEachIndexed { i, h ->
+            val night = Sun.height(state.spot, h.time.toDouble()) < 0
+            Column(
+                Modifier.width(wide).graphicsLayer {
+                    // Fades out at the ends, where there is more to see.
+                    val left = (i * px - scroll.value).toFloat()
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                    alpha = if (room == 0) 1f else (1 + minOf(left, room - left - px) / px * 1.4f).coerceIn(0f, 1f)
+                }.clearAndSetSemantics {
+                    contentDescription = "${clock(h.time.toDouble(), w.offset)}, ${codeLabel(h.code, night)}, ${degrees(h.temp)}, ${rainText(h.mm)}" +
+                        (h.wind?.let { ", wind ${windText(it)}" } ?: "")
+                },
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(hourLabel(hourOf(h.time.toDouble(), w.offset)), color = Soft, fontSize = 13.sp, maxLines = 1)
+                Image(painterResource(codeIcon(h.code, night)), null, Modifier.padding(vertical = 5.dp).size(28.dp))
+                Text(degrees(h.temp), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (h.mm < .05f) "" else rainText(h.mm).substringBefore(' '),
+                    color = Color(0xFF9AD8FF), fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium,
+                )
+                if (h.wind != null) Row(Modifier.padding(top = 2.dp), Arrangement.spacedBy(3.dp), Alignment.CenterVertically) {
+                    // The arrow points where the wind goes. The icon itself points up and left.
+                    if (h.from != null) Icon(Icons.NavigationArrow, null, Modifier.size(10.dp).graphicsLayer { rotationZ = h.from + 180 + 45 }, tint = Soft)
+                    Text(windNumber(h.wind), color = Soft, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }

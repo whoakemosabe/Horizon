@@ -83,6 +83,7 @@ import live.forza.horizon.data.RainUnit
 import live.forza.horizon.data.Spot
 import live.forza.horizon.data.Store
 import live.forza.horizon.data.TempUnit
+import live.forza.horizon.data.Warning
 import live.forza.horizon.data.WindUnit
 import live.forza.horizon.data.hourLabel
 import live.forza.horizon.data.windText
@@ -185,6 +186,7 @@ private fun MainPage(store: Store, go: (Page) -> Unit) {
     }
 
     Section("Alerts") {
+        if (store.spots.any(Warning::near)) Toggle("Official warnings", Prefs.alertOfficial, "Icelandic Met Office. Orange and red also come in quiet hours") { Prefs.alertOfficial = it }
         Toggle("Strong wind", Prefs.alertWind) { Prefs.alertWind = it }
         AnimatedVisibility(Prefs.alertWind) {
             Column {
@@ -196,7 +198,7 @@ private fun MainPage(store: Store, go: (Page) -> Unit) {
         Toggle("Rain or snow soon", Prefs.alertRain) { Prefs.alertRain = it }
         Toggle("Thunder", Prefs.alertThunder) { Prefs.alertThunder = it }
         Toggle("Aurora", Prefs.alertAurora, "When it is strong and the sky is clear") { Prefs.alertAurora = it }
-        Toggle("Quiet hours", Prefs.quiet, "No alerts during this time") { Prefs.quiet = it }
+        Toggle("Quiet hours", Prefs.quiet, "No other alerts during this time") { Prefs.quiet = it }
         AnimatedVisibility(Prefs.quiet) {
             Column {
                 HourStep("From", Prefs.quietFrom) { Prefs.quietFrom = it }
@@ -383,6 +385,7 @@ private fun SourcesPage() {
     fun browse(url: String) = runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     Section("Weather data") {
         Link("Open-Meteo", "CC BY 4.0") { browse("https://open-meteo.com/") }
+        Link("Icelandic Met Office warnings", "CC BY 4.0") { browse("https://en.vedur.is/") }
         Link("RainViewer radar", "Personal use") { browse("https://www.rainviewer.com/") }
         Link("Danish weather model, by DMI", "CC BY 4.0") { browse("https://www.dmi.dk/") }
         Link("OpenStreetMap", "ODbL") { browse("https://www.openstreetmap.org/copyright") }

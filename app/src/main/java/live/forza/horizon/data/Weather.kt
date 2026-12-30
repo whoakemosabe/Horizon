@@ -68,23 +68,26 @@ fun codeLabel(code: Int, night: Boolean): String = when (code) {
     else -> "Cloudy"
 }
 
-/** The picture for a WMO weather code. */
+/** The picture for a WMO weather code. The ones for [notification] change with Android's light and dark theme. */
 @DrawableRes
-fun codeIcon(code: Int, night: Boolean): Int = when (code) {
-    0, 1 -> if (night) R.drawable.w_moon else R.drawable.w_sun
-    2 -> if (night) R.drawable.w_moon_cloud else R.drawable.w_sun_cloud
-    45, 48 -> R.drawable.w_fog
-    51, 53, 55 -> R.drawable.w_drizzle
-    56, 57, 66, 67 -> R.drawable.w_sleet
-    61, 63 -> R.drawable.w_rain
-    65, 82 -> R.drawable.w_rain_heavy
-    71, 73, 77 -> R.drawable.w_snow
-    75 -> R.drawable.w_snow_heavy
-    80, 81 -> if (night) R.drawable.w_showers_night else R.drawable.w_showers_day
-    85, 86 -> if (night) R.drawable.w_snow_showers_night else R.drawable.w_snow_showers_day
-    95 -> R.drawable.w_thunder
-    96, 99 -> R.drawable.w_hail
-    else -> R.drawable.w_cloud
+fun codeIcon(code: Int, night: Boolean, notification: Boolean = false): Int {
+    fun pick(app: Int, plain: Int) = if (notification) plain else app
+    return when (code) {
+        0, 1 -> if (night) pick(R.drawable.w_moon, R.drawable.wn_moon) else pick(R.drawable.w_sun, R.drawable.wn_sun)
+        2 -> if (night) pick(R.drawable.w_moon_cloud, R.drawable.wn_moon_cloud) else pick(R.drawable.w_sun_cloud, R.drawable.wn_sun_cloud)
+        45, 48 -> pick(R.drawable.w_fog, R.drawable.wn_fog)
+        51, 53, 55 -> pick(R.drawable.w_drizzle, R.drawable.wn_drizzle)
+        56, 57, 66, 67 -> pick(R.drawable.w_sleet, R.drawable.wn_sleet)
+        61, 63 -> pick(R.drawable.w_rain, R.drawable.wn_rain)
+        65, 82 -> pick(R.drawable.w_rain_heavy, R.drawable.wn_rain_heavy)
+        71, 73, 77 -> pick(R.drawable.w_snow, R.drawable.wn_snow)
+        75 -> pick(R.drawable.w_snow_heavy, R.drawable.wn_snow_heavy)
+        80, 81 -> if (night) pick(R.drawable.w_showers_night, R.drawable.wn_showers_night) else pick(R.drawable.w_showers_day, R.drawable.wn_showers_day)
+        85, 86 -> if (night) pick(R.drawable.w_snow_showers_night, R.drawable.wn_snow_showers_night) else pick(R.drawable.w_snow_showers_day, R.drawable.wn_snow_showers_day)
+        95 -> pick(R.drawable.w_thunder, R.drawable.wn_thunder)
+        96, 99 -> pick(R.drawable.w_hail, R.drawable.wn_hail)
+        else -> pick(R.drawable.w_cloud, R.drawable.wn_cloud)
+    }
 }
 
 /** A saved place. The first one, "here", follows the phone. */
@@ -99,8 +102,8 @@ data class Spot(val id: String, val name: String, val lat: Double, val lon: Doub
     }
 }
 
-class Hour(val time: Long, val temp: Float, val code: Int, val cloud: Float, val mm: Float, val uv: Float, val km: Float, val dew: Float, val hPa: Float, val gust: Float, val snow: Float)
-class Day(val name: String, val code: Int, val low: Float, val high: Float, val wind: Float, val mm: Float, val sunrise: Long, val sunset: Long) {
+class Hour(val time: Long, val temp: Float, val code: Int, val cloud: Float, val mm: Float, val uv: Float, val km: Float, val dew: Float, val hPa: Float, val gust: Float, val snow: Float, val wind: Float?, val from: Float?)
+class Day(val start: Long, val name: String, val code: Int, val low: Float, val high: Float, val wind: Float, val mm: Float, val sunrise: Long, val sunset: Long) {
     val sky get() = Sky.of(code)
 }
 
@@ -110,6 +113,9 @@ class Weather(
     val hours: List<Hour>, val days: List<Day>, val aqi: Int?, val kp: Float, val fetched: Long,
 ) {
     fun hour(time: Double): Hour = hours[((time - hours[0].time) / 3600).roundToInt().coerceIn(0, hours.lastIndex)]
+
+    /** The hours of one day, from now on when it is today. */
+    fun hoursOf(day: Day, now: Double): List<Hour> = hours.filter { it.time >= day.start && it.time < day.start + 86400 && it.time > now - 3600 }
 
     /** The most important thing to know about the next 12 hours, or null. */
     fun warning(now: Double): String? {
@@ -191,6 +197,8 @@ class Weather(
             val temps = hv("temperature_2m"); val codes = hv("weather_code"); val clouds = hv("cloud_cover")
             val mms = hv("precipitation"); val uvs = hv("uv_index"); val vis = hv("visibility")
             val gusts = h.optJSONArray("wind_gusts_10m")
+            val winds = h.optJSONArray("wind_speed_10m")
+            val froms = h.optJSONArray("wind_direction_10m")
             val depth = h.optJSONArray("snow_depth")
             val dews = hv("dew_point_2m"); val hpas = hv("pressure_msl")
             // The last days can miss values, so the list stops at the first gap.
@@ -198,6 +206,7 @@ class Weather(
                 Hour(
                     ht.getLong(it), temps.f(it), codes.optInt(it, 3), clouds.f(it), mms.f(it), uvs.f(it),
                     vis.f(it, 20000f) / 1000, dews.f(it), hpas.f(it, 1013f), gusts?.f(it) ?: 0f, depth?.f(it) ?: 0f,
+                    winds?.f(it), froms?.f(it),
                 )
             }
             val dt = d.getJSONArray("time")
@@ -206,6 +215,7 @@ class Weather(
             val days = (0 until dt.length()).takeWhile { !hi.isNull(it) && !lo.isNull(it) }.map {
                 val weekday = Math.floorMod(Math.floorDiv(dt.getLong(it) + offset + 3600, 86400L) + 4, 7L).toInt()
                 Day(
+                    dt.getLong(it),
                     if (it == 0) "Today" else listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")[weekday],
                     dv("weather_code").optInt(it, 3), lo.f(it), hi.f(it), dv("wind_speed_10m_max").f(it),
                     dv("precipitation_sum").f(it), dv("sunrise").optLong(it), dv("sunset").optLong(it),

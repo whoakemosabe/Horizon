@@ -5,7 +5,7 @@ const VERT = `#version 300 es
 uniform mat4 m; in vec2 p; in vec2 q; out vec2 uv;
 void main() { uv = q; gl_Position = m * vec4(p, 0., 1.); }`
 
-const FRAG = `#version 300 es
+const HEAD = `#version 300 es
 precision highp float;
 uniform sampler2D a, b; uniform float mixed, alpha; uniform vec2 size;
 in vec2 uv; out vec4 color;
@@ -19,12 +19,15 @@ vec2 soft(sampler2D s, vec2 at) {
   return g0.y * (g0.x * texture(s, h0).rg + g1.x * texture(s, vec2(h1.x, h0.y)).rg)
        + g1.y * (g0.x * texture(s, vec2(h0.x, h1.y)).rg + g1.x * texture(s, h1).rg);
 }
+void trim() { if (uv.x < 0. || uv.y < 0. || uv.x > 1. || uv.y > 1.) discard; }
+`
+export const RAINY = `
 vec3 rgb(int c) { return vec3(float(c >> 16), float((c >> 8) & 255), float(c & 255)) / 255.; }
 // The same scale as the radar pictures, in steps of 5 dBZ from 10.
 const int RAIN[10] = int[10](0x9adcee, 0x88ddee, 0x00a3e0, 0x0077aa, 0x005588, 0xffee00, 0xffaa00, 0xff7700, 0xff4400, 0xc10000);
 const int SNOW[10] = int[10](0xbfffff, 0xb2f2ff, 0x9fdfff, 0x85c5ff, 0x6bacff, 0x528fff, 0x3f7fff, 0x2f6cf0, 0x2457d8, 0x1b45bd);
 void main() {
-  if (uv.x < 0. || uv.y < 0. || uv.x > 1. || uv.y > 1.) discard;
+  trim();
   vec2 c = mix(soft(a, uv), soft(b, uv), mixed);
   float dbz = c.r * 70. - 10.;
   float k = clamp((dbz - 10.) / 5., 0., 8.999);
@@ -35,8 +38,17 @@ void main() {
   color = vec4(mix(wet, white, smoothstep(.35, .65, c.g)), 1.) * on * edge.x * edge.y;
 }`
 
+/** Thin cloud is a haze, a closed cover is nearly white. */
+export const CLOUDY = `
+void main() {
+  trim();
+  float c = mix(soft(a, uv), soft(b, uv), mixed).r;
+  color = vec4(.80, .85, .93, 1.) * smoothstep(.15, 1.05, c) * .40 * alpha;
+}`
+
 export class Field {
-  id = 'field'; type = 'custom'; renderingMode = '2d'
+  constructor(id, look) { this.id = id; this.look = look }
+  type = 'custom'; renderingMode = '2d'
   alpha = 0; mixed = 0
   want = [null, null]; have = [null, null]
 
@@ -55,7 +67,7 @@ export class Field {
       return s
     }
     const g = this.program = gl.createProgram()
-    gl.attachShader(g, part(gl.VERTEX_SHADER, VERT)); gl.attachShader(g, part(gl.FRAGMENT_SHADER, FRAG)); gl.linkProgram(g)
+    gl.attachShader(g, part(gl.VERTEX_SHADER, VERT)); gl.attachShader(g, part(gl.FRAGMENT_SHADER, HEAD + this.look)); gl.linkProgram(g)
     this.at = Object.fromEntries(['m', 'a', 'b', 'mixed', 'alpha', 'size'].map((n) => [n, gl.getUniformLocation(g, n)]))
     this.points = gl.createBuffer(); this.order = gl.createBuffer(); this.array = gl.createVertexArray()
     this.pictures = [0, 1].map(() => {
@@ -106,7 +118,7 @@ export class Field {
       const d = this.want[i] ?? this.want[0]
       if (this.have[i] === d) continue
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, this.win.w, this.win.h, 0, gl.RG, gl.UNSIGNED_BYTE, d.px)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, d.w ?? this.win.w, d.h ?? this.win.h, 0, gl.RG, gl.UNSIGNED_BYTE, d.px)
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4)
       this.have[i] = d
     }
@@ -116,7 +128,7 @@ export class Field {
     gl.uniformMatrix4fv(this.at.m, false, m)
     gl.uniform1i(this.at.a, 0); gl.uniform1i(this.at.b, 1)
     gl.uniform1f(this.at.mixed, this.mixed); gl.uniform1f(this.at.alpha, this.alpha)
-    gl.uniform2f(this.at.size, this.win.w, this.win.h)
+    gl.uniform2f(this.at.size, this.want[0].w ?? this.win.w, this.want[0].h ?? this.win.h)
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     gl.disable(gl.DEPTH_TEST); gl.disable(gl.STENCIL_TEST); gl.disable(gl.CULL_FACE)
     gl.drawElements(gl.TRIANGLES, this.count, gl.UNSIGNED_SHORT, 0)

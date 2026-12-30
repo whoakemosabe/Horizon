@@ -161,7 +161,7 @@ fun HomeScreen() {
         }
     }
     if (cities) CitiesPanel(store, scope, { store.index = it }) { cities = false }
-    if (spot != null && weather != null) MapScreen(map, spot, weather) { map = false }
+    if (spot != null && weather != null) MapScreen(map, spot, weather, store.warnings) { map = false }
     SettingsScreen(settings, store) { settings = false }
 }
 
@@ -333,6 +333,9 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
                 ) { content() }
             }
 
+            store.warningsAt(state.spot, state.now).forEach { w ->
+                key(w.id) { Glass(100 + w.id.hashCode().mod(1000), 0) { WarningCard(w, state.now, state.weather.offset) } }
+            }
             val update = Updater.state
             if (update is UpdateState.Ready || update is UpdateState.Downloading || update is UpdateState.Installing ||
                 (update is UpdateState.Failed && update.release != null)
@@ -394,7 +397,7 @@ private fun cardRows(cards: List<Card>): List<List<Card>> = buildList {
 private fun CardContent(card: Card, state: SkyState, openMap: () -> Unit) = when (card) {
     Card.Hours -> HoursCard(state)
     Card.Map -> MapCard(state, openMap)
-    Card.Days -> DaysCard(state.weather)
+    Card.Days -> DaysCard(state)
     Card.Air -> AirCard(state)
     Card.Wind -> WindCard(state)
     Card.Sun -> SunCard(state)

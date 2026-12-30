@@ -8,6 +8,7 @@ import android.content.Intent
 import androidx.core.content.edit
 import live.forza.horizon.MainActivity
 import live.forza.horizon.R
+import live.forza.horizon.data.Level
 import live.forza.horizon.data.Prefs
 import live.forza.horizon.data.Sky
 import live.forza.horizon.data.Spot
@@ -51,15 +52,59 @@ object Alerts {
         }
     }
 
+    /**
+     * Official warnings. A changed warning comes with a new number, so it is known by its area and kind: it is
+     * told once, and again only when it gets worse. Orange and red do not wait for the end of the quiet hours.
+     */
+    private fun official(store: Store, spot: Spot, now: Double, quiet: Boolean) {
+        if (!Prefs.alertOfficial) return
+        val c = store.context
+        val manager = c.getSystemService(NotificationManager::class.java)
+        val told = store.prefs.getStringSet("told", emptySet())!!.filter { it.substringAfterLast('|').toDouble() > now }.toMutableSet()
+        for (w in store.warningsAt(spot, now)) {
+            val bad = w.level != Level.Yellow
+            if (quiet && !bad) continue
+            val name = "${w.area}|${w.event}"
+            val old = told.firstOrNull { it.startsWith("$name|") }
+            if (old != null && old.split('|')[2].toInt() >= w.level.ordinal) continue
+            old?.let(told::remove)
+            told += "$name|${w.level.ordinal}|${w.until}"
+            manager.createNotificationChannel(
+                if (bad) NotificationChannel("danger", "Orange and red warnings", NotificationManager.IMPORTANCE_HIGH)
+                else NotificationChannel("alerts", "Weather alerts", NotificationManager.IMPORTANCE_DEFAULT),
+            )
+            val time = w.time(now, store.weather[spot.id]?.offset ?: 0)
+            manager.notify(
+                "official $name".hashCode(),
+                Notification.Builder(c, if (bad) "danger" else "alerts")
+                    .setSmallIcon(R.drawable.n_warning)
+                    .setColor(w.level.color.toInt())
+                    .setContentTitle(w.title)
+                    .setContentText("$time, ${w.area}")
+                    .setStyle(Notification.BigTextStyle().bigText("$time, ${w.area}\n${w.text}"))
+                    .setSubText("Icelandic Met Office")
+                    .setContentIntent(PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+                    .setAutoCancel(true)
+                    .setTimeoutAfter(((w.until - now) * 1000).toLong().coerceAtLeast(60_000))
+                    .build(),
+            )
+        }
+        store.prefs.edit { putStringSet("told", told) }
+    }
+
     fun check(store: Store) {
         val c = store.context
         if (!Prefs.anyAlert || !Notifier.allowed(c)) return
         val spot = Notifier.spot(store) ?: return
         val w = store.weather[spot.id] ?: return
         val now = System.currentTimeMillis() / 1000.0
+        official(store, spot, now, Prefs.isQuiet(hourOf(now, w.offset)))
         if (now - w.fetched / 1000 > 3 * 3600) return // too old to trust
         val manager = c.getSystemService(NotificationManager::class.java)
+        val known = Prefs.alertOfficial && store.warningsAt(spot, now).isNotEmpty()
         for (a in due(w, spot, now)) {
+            // The official warning already says it.
+            if (known && a.kind == Kind.Wind) continue
             val key = "sent_${a.kind}_${spot.id}"
             val last = store.prefs.getLong(key, 0)
             val before = store.prefs.getFloat("${key}_v", 0f)

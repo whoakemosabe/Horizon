@@ -1,0 +1,13 @@
+<!-- Based on Meteocons by Bas Milius, MIT -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="24dp" android:height="24dp" android:viewportWidth="100" android:viewportHeight="100">
+    <group android:scaleX="1.28" android:scaleY="1.28" android:translateX="-35.5" android:translateY="-31.5">
+        <path android:pathData="M60.3 32.58C55.28 53.7 73.6 74.35 95.33 72.51C91.52 85.77 79.2 95.5 64.54 95.5C46.84 95.5 32.5 81.34 32.5 63.9C32.5 47.87 44.61 34.63 60.3 32.58Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="0" android:startY="32" android:endX="0" android:endY="96" android:startColor="#CBE9FF" android:endColor="#86C3EE" />
+            </aapt:attr>
+        </path>
+    </group>
+        <path android:pathData="M76,11Q76,22 87,22Q76,22 76,33Q76,22 65,22Q76,22 76,11Z" android:fillColor="#DDF1FF" />
+        <path android:pathData="M91,37Q91,44 98,44Q91,44 91,51Q91,44 84,44Q91,44 91,37Z" android:fillColor="#DDF1FF" />
+</vector>

@@ -116,10 +116,22 @@ async function air(q) {
   return { u, v, w, h }
 }
 
+/** Cloud cover, 0..255. Clouds are soft, so every second cell is plenty. */
+async function cloud(q) {
+  const { a } = q, step = Math.max(q.polar ? 2 : 1, a.step), d = await read(q, 'cloud_cover')
+  const wide = a.w * a.step, w = Math.floor(wide / step), h = Math.floor(a.h * a.step / step), px = new Uint8Array(w * h * 2)
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let s = 0
+    for (let j = 0; j < step; j++) for (let i = 0; i < step; i++) s += d[(y * step + j) * wide + x * step + i]
+    px[(y * w + x) * 2] = s / step / step * 2.55
+  }
+  return { px, w, h }
+}
+
 self.onmessage = async ({ data: q }) => {
   if (q.wasm) { wasm = q.wasm; return }
   try {
-    const value = await ({ rain, wind, air })[q.kind](q)
+    const value = await ({ rain, wind, air, cloud })[q.kind](q)
     self.postMessage({ id: q.id, value }, Object.values(value).filter((x) => x.buffer).map((x) => x.buffer))
   } catch (e) { self.postMessage({ id: q.id, error: String(e?.message ?? e) }) }
 }

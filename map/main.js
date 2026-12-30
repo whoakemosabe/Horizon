@@ -3,15 +3,15 @@ import { Map as Chart, addProtocol, setWorkerUrl } from 'maplibre-gl'
 import { style } from './style.js'
 import { HOUR, area, areaFor, hour, mm, run, startThread } from './forecast.js'
 import { kept as keep, recall, remember, tidyBase, tidyData, tries } from './keep.js'
-import { Field } from './field.js'
+import { CLOUDY, Field, RAINY } from './field.js'
 import { Streaks } from './streaks.js'
 import { Towns } from './towns.js'
 
 const tell = (what, data = {}) => globalThis.App?.post(JSON.stringify({ what, ...data }))
 const RADAR = 'https://tilecache.rainviewer.com'
-let map, field, streaks, towns, pin, still = false
+let map, field, cover, streaks, towns, pin, still = false
 let spot = [0, 0], point = [0, 0]
-let time = Date.now() / 1000, showRain = true, showWind = true
+let time = Date.now() / 1000, showRain = true, showWind = true, showCloud = false, warnings = []
 let frames = [], use = false, now = time
 
 // ---------- the map under the weather ----------
@@ -128,7 +128,7 @@ function need(kind, hour, first = false) {
   const key = kind + hour
   if (!win || store.has(key)) return
   if (queue.some((q) => q.key === key)) { if (first) queue.sort((a, b) => (b.key === key) - (a.key === key)); return }
-  queue[first ? 'unshift' : 'push']({ key, kind, hour, win, first })
+  queue[first ? 'unshift' : 'push']({ key, kind, hour, win, first: first && !still })
   pump()
 }
 let failed = 0, again
@@ -163,7 +163,7 @@ const windAt = (t) => { const s = WIND * HOUR, h = Math.floor(t / s) * s; return
 const radarNow = () => use && frames.length && time <= now
 const ready = () => {
   const [a, b] = windAt(time), [c, d] = rainAt(time)
-  return (!showWind || (get('wind', a) && get('wind', b))) && (radarNow() || !showRain || (get('rain', c) && get('rain', d)))
+  return (!showWind || (get('wind', a) && get('wind', b))) && (!showCloud || (get('cloud', a) && get('cloud', b))) && (radarNow() || !showRain || (get('rain', c) && get('rain', d)))
 }
 
 function look() {
@@ -184,6 +184,7 @@ function take(next) {
 function ask() {
   if (towns?.alone) { const [a, b] = windAt(time); need('air', b); need('air', a) }
   const [a, b] = windAt(time), [c, d] = rainAt(time)
+  if (showCloud) { need('cloud', b, true); need('cloud', a, true) }
   if (showWind) { need('wind', b, true); need('wind', a, true) }
   if (showRain && !radarNow()) { need('rain', d, true); need('rain', c, true) }
 }
@@ -205,6 +206,7 @@ function townFromModel(lon, lat) {
 function ahead(until) {
   const [c] = rainAt(Math.max(time, now)), [a] = windAt(time)
   if (showRain) for (let h = c; h <= until; h += HOUR) need('rain', h)
+  if (showCloud) for (let h = a; h <= until + WIND * HOUR; h += WIND * HOUR) need('cloud', h)
   if (showWind) for (let h = a; h <= until + WIND * HOUR; h += WIND * HOUR) need('wind', h)
 }
 
@@ -236,11 +238,29 @@ function draw() {
   const rainy = pair('rain', rainAt(time)), windy = pair('wind', windAt(time))
   if (rainy) field.show(win, ...rainy)
   field.alpha = !radar && showRain && rainy ? 1 : 0
+  const cloudy = showCloud && pair('cloud', windAt(time))
+  if (cloudy) cover.show(win, ...cloudy)
+  cover.alpha = cloudy ? 1 : 0
+  drawWarnings()
   if (windy) streaks?.show(win, ...windy)
   towns?.show(time)
   map.triggerRepaint()
   report(rainy, windy)
   state()
+}
+
+const COLOR = ['match', ['get', 'level'], 1, '#ffd23f', 2, '#ff8a1f', '#ff4545']
+let warned
+/** Official warnings that hold at the chosen time, as colored areas. */
+function drawWarnings() {
+  const on = warnings.filter((w) => w.from <= time && time < w.until), key = on.map((w) => w.id).join()
+  if (key === warned) return
+  warned = key
+  const data = { type: 'FeatureCollection', features: on.map((w) => ({ type: 'Feature', properties: { level: w.level }, geometry: { type: 'Polygon', coordinates: [w.ring] } })) }
+  if (map.getSource('warn')) return map.getSource('warn').setData(data)
+  map.addSource('warn', { type: 'geojson', data })
+  map.addLayer({ id: 'warn', type: 'fill', source: 'warn', paint: { 'fill-color': COLOR, 'fill-opacity': .10 } }, 'cover')
+  map.addLayer({ id: 'warn line', type: 'line', source: 'warn', layout: { 'line-join': 'round' }, paint: { 'line-color': COLOR, 'line-opacity': .85, 'line-width': 1.6 } })
 }
 
 let said = ''
@@ -277,7 +297,7 @@ function movePin() {
 
 globalThis.H = {
   async start(o) {
-    spot = point = [o.lon, o.lat]; still = !!o.still; showRain = o.rain ?? true; showWind = (o.wind ?? true)
+    spot = point = [o.lon, o.lat]; still = !!o.still; showRain = o.rain ?? true; showWind = (o.wind ?? true); showCloud = !!o.cloud; warnings = still ? [] : o.warnings ?? []
     pin = document.getElementById('pin')
     // The app can load this page before it has a size.
     while (!innerHeight || !innerWidth) await new Promise((r) => setTimeout(r, 30))
@@ -296,7 +316,7 @@ globalThis.H = {
       canvasContextAttributes: { preserveDrawingBuffer: still, antialias: false },
     })
     // The controls cover the bottom, so the middle of the map is a bit higher.
-    if (!still) map.jumpTo({ center: spot, padding: { top: 60, bottom: 210, left: 0, right: 0 } })
+    if (!still) map.jumpTo({ center: spot, padding: { top: 60, bottom: 260, left: 0, right: 0 } })
     map.touchZoomRotate?.disableRotation(); map.keyboard.disableRotation()
     map.on('move', movePin)
     map.on('error', (e) => console.warn(e.error?.message ?? e))
@@ -305,10 +325,12 @@ globalThis.H = {
     if (streaks.on !== undefined) { streaks.on = showWind; streaks.calm = !!o.calm }
     pin.style.display = 'block'
     movePin()
-    if (!still) towns = new Towns(map, { name: o.name, lon: o.lon, lat: o.lat }, !!o.fahrenheit, 210, townFromModel)
+    if (!still) towns = new Towns(map, { name: o.name, lon: o.lon, lat: o.lat }, !!o.fahrenheit, 260, townFromModel)
     towns?.show(time)
     await Promise.all([thread, new Promise((r) => map.once('style.load', r))])
-    field = new Field()
+    field = new Field('field', RAINY)
+    cover = new Field('cover', CLOUDY)
+    map.addLayer(cover, 'road')
     map.addLayer(field, 'road')
     // The part of the model from last time, when it still fits: its hours are on the phone.
     const old = (await last)?.v
@@ -318,7 +340,7 @@ globalThis.H = {
     }
     if (still && o.view) {
       // The picture for the main screen reads the same part as the big map will, so that one opens at once.
-      const z = 512 * 2 ** o.view.zoom, half = o.view.w / 2 / z, up = (o.view.h + 60 - 210) / 2 / z, down = o.view.h / z - up
+      const z = 512 * 2 ** o.view.zoom, half = o.view.w / 2 / z, up = (o.view.h + 60 - 260) / 2 / z, down = o.view.h / z - up
       const [x, y] = spotTile(0), lat = (v) => (Math.atan(Math.exp(Math.PI * (1 - 2 * v))) * 2 - Math.PI / 2) * 180 / Math.PI
       const west = (x - half) * 360 - 180, east = (x + half) * 360 - 180, north = lat(y - up), south = lat(y + down)
       if (!win || west < win.box[0] || east > win.box[2] || south < win.box[1] || north > win.box[3]) {
@@ -339,8 +361,8 @@ globalThis.H = {
   },
   time(t) { time = t; if (map) draw() },
   ahead(t) { ahead(t) },
-  layers(r, w) {
-    showRain = r; showWind = w
+  layers(r, w, c) {
+    showRain = r; showWind = w; showCloud = c
     if (streaks) { streaks.on = w }
     if (map) draw()
   },
@@ -372,11 +394,11 @@ async function photo(hours) {
   draw()
   if (!map.areTilesLoaded()) await new Promise((r) => { map.once('idle', r); setTimeout(r, 9000) })
   const data = await new Promise((r) => { map.once('render', () => r(map.getCanvas().toDataURL('image/jpeg', .9))); map.triggerRepaint() })
-  // Then the next hours, for when the big map is opened.
-  showWind = true
-  draw()
-  ahead(time + hours * HOUR)
+  // Then what the big map shows first: the wind now, and a few hours of rain.
   tell('photo', { data })
+  const [a, b] = windAt(time)
+  need('wind', a); need('wind', b)
+  for (let h = 1; h <= hours; h++) need('rain', rainAt(time)[0] + h * HOUR)
   await until(() => !busy && !queue.length, () => {}, 25)
   tell('done')
 }

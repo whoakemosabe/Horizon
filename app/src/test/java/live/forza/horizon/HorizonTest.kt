@@ -1,5 +1,6 @@
 package live.forza.horizon
 
+import live.forza.horizon.data.Level
 import live.forza.horizon.data.Moon
 import live.forza.horizon.data.Prefs
 import live.forza.horizon.data.Sky
@@ -11,6 +12,7 @@ import live.forza.horizon.notify.Alerts
 import live.forza.horizon.notify.Kind
 import live.forza.horizon.data.Spot
 import live.forza.horizon.data.Sun
+import live.forza.horizon.data.Warning
 import live.forza.horizon.data.Weather
 import live.forza.horizon.data.clock
 import live.forza.horizon.data.compassName
@@ -135,5 +137,38 @@ class HorizonTest {
         assertEquals("Dry for the next 12 hours", w.outlook(midnight + 3600.0))
         assertEquals("Snow from 01:00", w.outlook(midnight + 75600.0))
         assertEquals("Snow for the next 12 hours", w.outlook(midnight + 26 * 3600.0))
+    }
+
+    /** Same shape as a real message from the Icelandic Met Office. */
+    private fun warning(color: String = "Yellow", type: String = "Update") = Warning.parse(
+        org.json.JSONObject(
+            """{"alert":{"identifier":"is-1","msgType":"$type","status":"Actual","info":[
+            {"language":"is-IS","event":"Veðurviðvörun: Hríð"},
+            {"language":"en-US","event":"Weather Warning: Snow Storm","severity":"Moderate","description":"Snow.","onset":"2026-12-29T17:00:00-00:00",
+            "expires":"2026-12-30T00:00:00-00:00","parameter":{"value":"$color","valueName":"Color"},
+            "area":{"areaDesc":"Faxaflói","polygon":"63.8,-23 64.5,-23 64.5,-21 63.8,-21 63.8,-23"}}]}}""",
+        ),
+    )
+
+    @Test fun `official warnings are read`() {
+        val w = warning().single()
+        assertEquals("Yellow warning: snow storm", w.title)
+        assertEquals("17:00 to 00:00", w.time(midnight + 3600.0, 0))
+        assertEquals("Until 00:00", w.time(midnight + 18 * 3600.0, 0))
+        assertEquals("Tue 17:00 to 00:00", w.time(midnight - 3600.0, 0))
+        assertEquals(Level.Red, warning("Red").single().level)
+        assertTrue(warning("Green").single().level == Level.Yellow) // unknown color: the severity decides
+        assertTrue(warning(type = "Cancel").isEmpty())
+        assertTrue(w.covers(home))
+        assertFalse(w.covers(Spot("1", "Akureyri", 65.68, -18.09)))
+        assertTrue("just off the edge", w.covers(Spot("2", "Shore", 63.78, -22.0)))
+        assertFalse(w.covers(Spot("3", "Sea", 63.7, -22.0)))
+    }
+
+    @Test fun `hours of a day`() {
+        val w = Weather.parse(forecast(), null, 0f, 0)
+        assertEquals(24, w.hoursOf(w.days[1], midnight.toDouble()).size)
+        assertEquals(4, w.hoursOf(w.days[0], midnight + 20.5 * 3600).size)
+        assertNull(w.hours[0].wind) // a forecast saved by an older version
     }
 }

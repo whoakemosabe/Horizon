@@ -81,6 +81,7 @@ import kotlinx.coroutines.delay
 import live.forza.horizon.data.Prefs
 import live.forza.horizon.data.Sky
 import live.forza.horizon.data.Spot
+import live.forza.horizon.data.Warning
 import live.forza.horizon.data.Weather
 import live.forza.horizon.data.clock
 import live.forza.horizon.data.compassShort
@@ -88,6 +89,7 @@ import live.forza.horizon.data.hourLabel
 import live.forza.horizon.data.hourOf
 import live.forza.horizon.data.rainText
 import live.forza.horizon.data.windText
+import org.json.JSONArray
 import org.json.JSONObject
 
 private val Panel = Color(0xF0101A32)
@@ -118,7 +120,7 @@ class MapTime(val opened: Double) {
 }
 
 /** The map page and everything the controls know. It lives on for a while after closing, so opening again is instant. */
-private class MapModel(context: Context, val spot: Spot) {
+private class MapModel(context: Context, val spot: Spot, warnings: List<Warning>) {
     private val born = System.currentTimeMillis()
     private val unit = Prefs.temp
     private val calm = Prefs.calm
@@ -129,10 +131,12 @@ private class MapModel(context: Context, val spot: Spot) {
     var loading by mutableStateOf(true)
     var problem by mutableStateOf(false)
     var moved by mutableStateOf(false)
-    var rain by mutableStateOf(true)
-    var wind by mutableStateOf(true)
     var point by mutableStateOf(JSONObject())
-    val page = MapPage(context, spot, still = false, ::hear)
+    val page = MapPage(
+        context, spot, still = false,
+        JSONObject().put("rain", Prefs.mapRain).put("wind", Prefs.mapWind).put("cloud", Prefs.mapCloud).put("warnings", JSONArray(warnings.map { it.shape() })),
+        ::hear,
+    )
     private var hid = false
 
     fun fits(s: Spot) = !page.gone && s.id == spot.id && abs(s.lat - spot.lat) < .03 && abs(s.lon - spot.lon) < .03 &&
@@ -171,12 +175,12 @@ private class MapModel(context: Context, val spot: Spot) {
 private class Held { var model: MapModel? = null }
 
 @Composable
-fun MapScreen(open: Boolean, spot: Spot, weather: Weather, onClose: () -> Unit) {
+fun MapScreen(open: Boolean, spot: Spot, weather: Weather, warnings: List<Warning>, onClose: () -> Unit) {
     val held = remember { Held() }
     val context = LocalContext.current
     if (open && held.model?.fits(spot) != true) {
         held.model?.page?.close()
-        held.model = MapModel(context, spot)
+        held.model = MapModel(context, spot, warnings)
     }
     LaunchedEffect(open) {
         val m = held.model ?: return@LaunchedEffect
@@ -199,6 +203,7 @@ fun MapScreen(open: Boolean, spot: Spot, weather: Weather, onClose: () -> Unit) 
 @Composable
 private fun MapContent(m: MapModel, weather: Weather, onClose: () -> Unit) = with(m) {
     BackHandler(onBack = onClose)
+    val layers = { page.tell("layers(${Prefs.mapRain},${Prefs.mapWind},${Prefs.mapCloud})") }
     LaunchedEffect(ready) {
         if (ready) snapshotFlow { time.time(at) }.collect { page.tell("time($it)") }
     }
@@ -225,16 +230,18 @@ private fun MapContent(m: MapModel, weather: Weather, onClose: () -> Unit) = wit
         Row(Modifier.statusBarsPadding().fillMaxWidth().padding(14.dp, 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             Round(Icons.ArrowLeft, "Back") { Feel.tap(); onClose() }
             Text(spot.name, Modifier.weight(1f).padding(start = 4.dp), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            Layer(Icons.Drop, "Rain", rain) { rain = it; page.tell("layers($it,$wind)") }
-            Layer(Icons.Wind, "Wind", wind) { wind = it; page.tell("layers($rain,$it)") }
         }
 
         Column(
             Modifier.align(Alignment.BottomCenter).navigationBarsPadding().widthIn(max = 560.dp).padding(14.dp, 0.dp, 14.dp, 10.dp),
             horizontalAlignment = Alignment.End,
         ) {
-            if (moved) Box(Modifier.padding(bottom = 10.dp)) {
-                Round(Icons.Crosshair, "Back to ${spot.name}") { Feel.land(); moved = false; page.tell("home()") }
+            Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), Arrangement.spacedBy(8.dp)) {
+                Layer(Icons.Drop, "Rain", Prefs.mapRain) { Prefs.mapRain = it; layers() }
+                Layer(Icons.Wind, "Wind", Prefs.mapWind) { Prefs.mapWind = it; layers() }
+                Layer(Icons.Cloud, "Clouds", Prefs.mapCloud) { Prefs.mapCloud = it; layers() }
+                Spacer(Modifier.weight(1f))
+                if (moved) Round(Icons.Crosshair, "Back to ${spot.name}") { Feel.land(); moved = false; page.tell("home()") }
             }
             Column(Modifier.fillMaxWidth().background(Panel, CardShape).padding(18.dp, 14.dp, 18.dp, 12.dp)) {
                 val t = time.time(at)
@@ -266,14 +273,14 @@ private fun MapContent(m: MapModel, weather: Weather, onClose: () -> Unit) = wit
                         )
                     }
                     Column(horizontalAlignment = Alignment.End) {
-                        if (rain && point.has("mm")) {
+                        if (Prefs.mapRain && point.has("mm")) {
                             val mm = point.getDouble("mm").toFloat()
                             Text(
                                 if (mm < .05f) "Dry" else "${if (point.optDouble("snow", 0.0) > mm * .5) "Snow" else "Rain"} ${rainText(mm)}",
                                 fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
                             )
                         }
-                        if (wind && point.has("wind")) Text(
+                        if (Prefs.mapWind && point.has("wind")) Text(
                             "${windText(point.getDouble("wind").toFloat())} ${compassShort(point.getDouble("from").toFloat())}",
                             fontSize = 15.sp, color = Soft, fontWeight = FontWeight.Medium, maxLines = 1,
                         )
@@ -283,7 +290,7 @@ private fun MapContent(m: MapModel, weather: Weather, onClose: () -> Unit) = wit
                     if (start) { playing = false; page.tell("ahead(${time.time(1f)})") }
                     at = to
                 }
-                if (rain) Scale(Modifier.padding(top = 8.dp))
+                if (Prefs.mapRain) Scale(Modifier.padding(top = 8.dp))
                 Credits(Modifier.padding(top = 8.dp))
             }
         }

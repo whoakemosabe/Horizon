@@ -33,11 +33,11 @@ import kotlinx.coroutines.launch
 import live.forza.horizon.MainActivity
 import live.forza.horizon.R
 import live.forza.horizon.data.Prefs
-import live.forza.horizon.data.Sky
 import live.forza.horizon.data.Spot
 import live.forza.horizon.data.Store
 import live.forza.horizon.data.Sun
 import live.forza.horizon.data.clock
+import live.forza.horizon.data.codeIcon
 import live.forza.horizon.data.codeLabel
 import live.forza.horizon.data.degrees
 import live.forza.horizon.data.windText
@@ -84,7 +84,7 @@ object Notifier {
         val now = System.currentTimeMillis() / 1000.0
         val title = "${degrees(w.temp)} ${codeLabel(w.code, Sun.height(spot, now) < 0)}"
         val text = "Feels like ${degrees(w.feels)}, wind ${windText(w.wind)}"
-        val warning = w.warning(now)
+        val warning = store.warningsAt(spot, now).firstOrNull()?.let { "${it.title}. ${it.time(now, w.offset)}" } ?: w.warning(now)
         val today = w.days.first()
 
         val open = RemoteViews(c.packageName, R.layout.notify_open).apply {
@@ -97,7 +97,7 @@ object Notifier {
                 R.id.hours,
                 RemoteViews(c.packageName, R.layout.notify_hour).apply {
                     setTextViewText(R.id.hour, clock(h.time.toDouble(), w.offset))
-                    setImageViewResource(R.id.icon, icon(h.code, Sun.height(spot, h.time.toDouble()) < 0))
+                    setImageViewResource(R.id.icon, codeIcon(h.code, Sun.height(spot, h.time.toDouble()) < 0, notification = true))
                     setTextViewText(R.id.temp, degrees(h.temp))
                 },
             )
@@ -137,15 +137,6 @@ object Notifier {
         return Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also {
             Canvas(it).drawText(text, size / 2f - box.exactCenterX(), size / 2f - box.exactCenterY(), paint)
         }
-    }
-
-    private fun icon(code: Int, night: Boolean): Int = when (Sky.of(code)) {
-        Sky.Clear, Sky.Aurora -> if (night) R.drawable.n_moon_stars else R.drawable.n_sun
-        Sky.Cloudy -> if (code == 3) R.drawable.n_cloud else if (night) R.drawable.n_cloud_moon else R.drawable.n_cloud_sun
-        Sky.Rain -> R.drawable.n_cloud_rain
-        Sky.Snow -> R.drawable.n_cloud_snow
-        Sky.Fog -> R.drawable.n_cloud_fog
-        Sky.Thunder -> R.drawable.n_cloud_lightning
     }
 
     /** Android wakes the app now and then when there is a network. No service runs in between. */

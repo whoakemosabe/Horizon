@@ -56,6 +56,7 @@ object Prefs {
     var place by Saved("s_place", Spot.HERE, { it }, { it })
     var minutes by number("s_minutes", 30)
 
+    var alertOfficial by flag("s_alert_official", true)
     var alertWind by flag("s_alert_wind", true)
     var windLimit by number("s_wind_limit", 18)
     var alertIce by flag("s_alert_ice", true)
@@ -65,11 +66,14 @@ object Prefs {
     var quiet by flag("s_quiet", true)
     var quietFrom by number("s_quiet_from", 0)
     var quietTo by number("s_quiet_to", 7)
-    val anyAlert get() = alertWind || alertIce || alertRain || alertThunder || alertAurora
+    val anyAlert get() = alertOfficial || alertWind || alertIce || alertRain || alertThunder || alertAurora
 
     /** Always holds every card once, also after an update adds a new one. */
     var order: List<Card> by Saved("s_order", Card.entries.toList(), { withNew(cards(it)) }, { l -> l.joinToString(",") { it.name } })
     var hidden: Set<Card> by Saved("s_hidden", emptySet(), { cards(it).toSet() }, { l -> l.joinToString(",") { it.name } })
+    var mapRain by flag("s_map_rain", true)
+    var mapWind by flag("s_map_wind", true)
+    var mapCloud by flag("s_map_cloud", false)
     var calm by flag("s_calm", false)
     var vibrate by flag("s_vibrate", true)
 

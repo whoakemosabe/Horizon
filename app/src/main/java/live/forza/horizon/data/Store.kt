@@ -42,6 +42,11 @@ class Store private constructor(val context: Context) {
 
     val spots = mutableStateListOf<Spot>()
     val weather = mutableStateMapOf<String, Weather>()
+    /** Official warnings for Iceland, the worst first. */
+    var warnings by mutableStateOf<List<Warning>>(emptyList())
+        private set
+    private var warned = 0L
+    private val messages = HashMap<String, JSONObject>()
     var index by mutableIntStateOf(0)
     var loading by mutableStateOf(false)
         private set
@@ -61,6 +66,43 @@ class Store private constructor(val context: Context) {
         }
     }
 
+    init {
+        runCatching {
+            val a = JSONArray(File(files, WARNINGS).readText())
+            for (i in 0 until a.length()) a.getJSONObject(i).let { messages[it.getJSONObject("alert").getString("identifier")] = it }
+            sort()
+        }
+    }
+
+    private fun sort() {
+        warnings = messages.values.flatMap { runCatching { Warning.parse(it) }.getOrDefault(emptyList()) }.sortedWith(compareBy({ -it.level.ordinal }, { it.from }))
+    }
+
+    /** The warnings for a place that are not over. */
+    fun warningsAt(spot: Spot, now: Double) = if (Warning.near(spot)) warnings.filter { it.until > now && it.covers(spot) } else emptyList()
+
+    /** Gets the list of warnings, then only the ones that are new. When it fails the old ones stay. */
+    private suspend fun loadWarnings() {
+        if (System.currentTimeMillis() - warned < 9 * 60_000L || spots.none(Warning::near)) return
+        try {
+            withContext(Dispatchers.IO) {
+                val list = JSONArray(get("$IMO/active/category/Met")).let { a -> (0 until a.length()).map(a::getJSONObject) }
+                val fresh = list.associate { o ->
+                    val id = o.getString("identifier")
+                    id to (messages[id] ?: JSONObject(get("$IMO/sender/${o.getString("sender")}/identifier/$id/sent/${o.getString("sent")}/json")))
+                }
+                messages.clear()
+                messages.putAll(fresh)
+                File(files, WARNINGS).writeText(JSONArray(fresh.values.toList()).toString())
+            }
+            warned = System.currentTimeMillis()
+            sort()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+
     private fun save() = prefs.edit { putString("spots", JSONArray(spots.map { it.json() }).toString()) }
 
     val canLocate get() = context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -74,6 +116,7 @@ class Store private constructor(val context: Context) {
             if (locate && canLocate) locate()
             val now = System.currentTimeMillis()
             coroutineScope {
+                launch { loadWarnings() }
                 for (s in only?.let(::listOf) ?: spots.toList()) {
                     val old = weather[s.id]
                     if (old == null || now - old.fetched > olderThan * 60_000L) launch { load(s) }
@@ -214,9 +257,11 @@ class Store private constructor(val context: Context) {
     }
 
     companion object {
+        private const val IMO = "https://api.vedur.is/cap/v1/capbroker"
+        private const val WARNINGS = "warnings.json"
         private const val FORECAST = "https://api.open-meteo.com/v1/forecast?wind_speed_unit=ms&timeformat=unixtime&forecast_days=7" +
             "&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m" +
-            "&hourly=temperature_2m,weather_code,cloud_cover,precipitation,uv_index,visibility,dew_point_2m,pressure_msl,wind_gusts_10m,snow_depth" +
+            "&hourly=temperature_2m,weather_code,cloud_cover,precipitation,uv_index,visibility,dew_point_2m,pressure_msl,wind_gusts_10m,wind_speed_10m,wind_direction_10m,snow_depth" +
             "&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,wind_speed_10m_max,precipitation_sum"
 
         @SuppressLint("StaticFieldLeak") // holds the application context only
