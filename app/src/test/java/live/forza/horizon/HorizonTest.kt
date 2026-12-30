@@ -86,12 +86,17 @@ class HorizonTest {
         assertTrue(Updater.isNewer("0.1.10", "0.1.9")); assertFalse(Updater.isNewer("0.1.9", "0.1.9")); assertFalse(Updater.isNewer("0.1.8", "0.1.9"))
     }
 
-    @Test fun `release json gives version, apk and notes`() {
-        val r = Updater.parse(
-            """{"tag_name":"v0.1.7","body":"## What's new\r\n\r\n- One\r\n- Two\r\n\r\nTap\n- not a note",
-            "assets":[{"name":"notes.txt","browser_download_url":"x"},{"name":"horizon.apk","size":5,"browser_download_url":"https://a/b.apk"}]}""",
-        )!!
-        assertEquals("0.1.7", r.version); assertEquals(listOf("One", "Two"), r.notes)
+    @Test fun `release json gives the newest version and the news of all that were missed`() {
+        fun one(v: String, notes: String, more: String = "") = """{"tag_name":"v$v","body":"## What's new\r\n\r\n$notes\r\n\r\nTap\n- not a note",$more
+            "assets":[{"name":"notes.txt","browser_download_url":"x"},{"name":"horizon.apk","size":5,"browser_download_url":"https://a/$v.apk"}]}"""
+        val json = "[" + listOf(
+            one("0.1.9", "- One\\r\\n- Two"), one("0.1.11", "- Not yet", "\"draft\":true,"), one("0.1.10", "- Three\\r\\n- Two"), one("0.1.8", "- Old"),
+        ).joinToString() + "]"
+        val r = Updater.parse(json, "0.1.8")!!
+        assertEquals("0.1.10", r.version); assertEquals("https://a/0.1.10.apk", r.url); assertEquals(2, r.behind)
+        assertEquals(listOf("Three", "Two", "One"), r.notes)
+        val same = Updater.parse(json, "0.1.10")!!
+        assertEquals("0.1.10", same.version); assertEquals(listOf("Three", "Two"), same.notes)
     }
 
     @Test fun `units change every number`() {
@@ -205,5 +210,12 @@ class HorizonTest {
         val w = Weather.parse(forecast(), null, 0f, 0)
         for (c in opens - Card.Sun) for (m in metrics(c, w, midnight + 3600.0)) assertTrue(m.line, m.line.endsWith("."))
         assertEquals("Strongest at 23:00, gusts reach 21.", metrics(Card.Wind, w, midnight + 3600.0)[0].line)
+    }
+
+    @Test fun `the headline is short and the most important thing`() {
+        val w = Weather.parse(forecast(), null, 0f, 0)
+        assertEquals("Strong wind from 23:00", w.headline(midnight + 75600.0)) // before the snow at 01:00
+        assertEquals("Snow all day", w.headline(midnight + 26 * 3600.0))
+        assertNull(w.headline(midnight + 3 * 3600.0)?.takeIf { it.length > 24 })
     }
 }

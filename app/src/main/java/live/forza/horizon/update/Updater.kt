@@ -1,5 +1,8 @@
 package live.forza.horizon.update
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -10,17 +13,27 @@ import android.provider.Settings
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.edit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import live.forza.horizon.BuildConfig
+import live.forza.horizon.MainActivity
+import live.forza.horizon.R
+import live.forza.horizon.notify.Notifier
+import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
-data class Release(val version: String, val url: String, val size: Long, val notes: List<String>)
+/** [behind] is how many versions this phone skips with it; [notes] are the news of all of them. */
+data class Release(val version: String, val url: String, val size: Long, val notes: List<String>, val behind: Int = 1)
 
 sealed interface UpdateState {
     data object Idle : UpdateState
@@ -32,61 +45,165 @@ sealed interface UpdateState {
     data class Failed(val message: String, val release: Release?) : UpdateState
 }
 
+val UpdateState.release: Release?
+    get() = when (this) {
+        is UpdateState.Ready -> release
+        is UpdateState.Downloading -> release
+        is UpdateState.Installing -> release
+        is UpdateState.Failed -> release
+        else -> null
+    }
+
 /** Finds the newest release on GitHub, downloads its APK and installs it over this one. */
 object Updater {
-    private const val LATEST = "https://api.github.com/repos/whoakemosabe/horizon/releases/latest"
+    private const val RELEASES = "https://api.github.com/repos/whoakemosabe/horizon/releases?per_page=20"
+    private const val NEWEST = "https://github.com/whoakemosabe/horizon/releases/latest"
+    private const val CHANNEL = "updates"
+    private const val ID = 2
+    const val OPEN = "live.forza.horizon.UPDATE"
+
+    // A download goes on when its screen closes.
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     var state by mutableStateOf<UpdateState>(UpdateState.Idle)
+
+    /** The popup. It opens by itself once for each version. */
+    var open by mutableStateOf(false)
+        private set
+
+    /** The app is on the screen, so no notification is needed. */
+    var visible = false
+
+    private var wanted = false
 
     /** What the newest release says it changed. */
     var latest by mutableStateOf<Release?>(null)
         private set
 
-    suspend fun check() {
-        if (state is UpdateState.Downloading || state is UpdateState.Installing) return
+    private val busy get() = state is UpdateState.Downloading || state is UpdateState.Installing || state is UpdateState.Checking
+
+    private fun prefs(c: Context) = c.getSharedPreferences("updates", Context.MODE_PRIVATE)
+
+    /** Opens the popup, now or as soon as the release is known. */
+    fun show() {
+        if (state.release != null) open = true else wanted = true
+    }
+
+    /** Closes the popup. The card on the first page still offers the update. */
+    fun later(context: Context) {
+        open = false
+        state.release?.let { r -> prefs(context).edit { putString("later", r.version) } }
+    }
+
+    /**
+     * A quiet look for something new. It first reads where the link to the newest release leads, which has
+     * no limit, and asks for the details only when that is a version it does not know yet.
+     */
+    suspend fun look(context: Context) {
+        if (busy) return
+        try {
+            val tag = withContext(Dispatchers.IO) { newest() } ?: return
+            if (tag == latest?.version && (state.release != null || state == UpdateState.UpToDate)) return
+            val found = withContext(Dispatchers.IO) { fetch() } ?: return
+            if (!busy) take(context, found)
+        } catch (_: IOException) {
+        } catch (_: JSONException) {
+        }
+    }
+
+    /** The button in Settings. */
+    suspend fun check(context: Context) {
+        if (busy) return
         state = UpdateState.Checking
-        state = try {
-            val release = withContext(Dispatchers.IO) {
-                val c = open(LATEST)
-                try {
-                    when (c.responseCode) {
-                        200 -> parse(c.inputStream.bufferedReader().use { it.readText() })
-                        404 -> null
-                        else -> throw IOException("GitHub returned ${c.responseCode}")
-                    }
-                } finally {
-                    c.disconnect()
-                }
-            }
-            latest = release
-            if (release != null && isNewer(release.version, BuildConfig.VERSION_NAME)) UpdateState.Ready(release)
-            else UpdateState.UpToDate
+        try {
+            val found = withContext(Dispatchers.IO) { fetch() }
+            if (found != null) { wanted = true; take(context, found) } else state = UpdateState.UpToDate
         } catch (e: CancellationException) {
             state = UpdateState.Idle
             throw e
         } catch (_: Exception) {
-            UpdateState.Failed("Could not reach GitHub. Try again later.", null)
+            state = UpdateState.Failed("Could not reach GitHub. Try again later.", null)
         }
     }
 
-    suspend fun install(context: Context, release: Release) {
-        if (!context.packageManager.canRequestPackageInstalls()) {
-            context.startActivity(
-                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+    private fun take(context: Context, release: Release) {
+        latest = release
+        if (isNewer(release.version, BuildConfig.VERSION_NAME)) {
+            state = UpdateState.Ready(release)
+            if (wanted || prefs(context).getString("later", null) != release.version) open = true
+            if (!visible) tell(context, release)
+        } else state = UpdateState.UpToDate
+        wanted = false
+    }
+
+    /** One notification for each version, for when the app is closed. */
+    private fun tell(c: Context, release: Release) {
+        if (!Notifier.allowed(c) || prefs(c).getString("told", null) == release.version) return
+        prefs(c).edit { putString("told", release.version) }
+        val manager = c.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, "App updates", NotificationManager.IMPORTANCE_DEFAULT))
+        manager.notify(
+            ID,
+            Notification.Builder(c, CHANNEL)
+                .setSmallIcon(R.drawable.n_update)
+                .setColor(0xFF3D7BD0.toInt())
+                .setContentTitle("Horizon ${release.version} is ready")
+                .setContentText(release.notes.firstOrNull() ?: "Tap to see what is new")
+                .setStyle(Notification.BigTextStyle().bigText(release.notes.take(4).joinToString("\n").ifEmpty { "Tap to see what is new" }))
+                .setContentIntent(
+                    PendingIntent.getActivity(
+                        c, ID, Intent(c, MainActivity::class.java).setAction(OPEN),
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    ),
+                )
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
+
+    /** The notification has done its work once the popup is on the screen. */
+    fun seen(c: Context) = c.getSystemService(NotificationManager::class.java).cancel(ID)
+
+    fun install(context: Context, release: Release) {
+        if (busy) return
+        val c = context.applicationContext
+        if (!c.packageManager.canRequestPackageInstalls()) {
+            state = UpdateState.Failed("Allow Horizon to install updates, then come back and tap again.", release)
+            c.startActivity(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${c.packageName}"))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
             return
         }
         state = UpdateState.Downloading(release, 0f)
+        scope.launch {
+            try {
+                val apk = withContext(Dispatchers.IO) { download(c, release) }
+                state = UpdateState.Installing(release)
+                withContext(Dispatchers.IO) { commit(c, apk) }
+            } catch (_: Exception) {
+                state = UpdateState.Failed("The download failed. Try again.", release)
+            }
+        }
+    }
+
+    /** The version behind the "latest" link, without following it. */
+    private fun newest(): String? {
+        val c = open(NEWEST).apply { instanceFollowRedirects = false; requestMethod = "HEAD" }
         try {
-            val apk = withContext(Dispatchers.IO) { download(context, release) }
-            state = UpdateState.Installing(release)
-            withContext(Dispatchers.IO) { commit(context, apk) }
-        } catch (e: CancellationException) {
-            state = UpdateState.Ready(release)
-            throw e
-        } catch (_: Exception) {
-            state = UpdateState.Failed("The download failed. Try again.", release)
+            return c.getHeaderField("Location")?.substringAfter("/tag/v", "")?.ifEmpty { null }
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun fetch(): Release? {
+        val c = open(RELEASES)
+        try {
+            if (c.responseCode != 200) throw IOException("GitHub returned ${c.responseCode}")
+            return parse(c.inputStream.bufferedReader().use { it.readText() }, BuildConfig.VERSION_NAME)
+        } finally {
+            c.disconnect()
         }
     }
 
@@ -143,15 +260,25 @@ object Updater {
         }
     }
 
-    fun parse(json: String): Release? {
-        val o = JSONObject(json)
-        val assets = o.getJSONArray("assets")
-        val apk = (0 until assets.length()).map(assets::getJSONObject)
-            .firstOrNull { it.getString("name").endsWith(".apk") } ?: return null
-        return Release(
-            o.getString("tag_name").removePrefix("v"), apk.getString("browser_download_url"),
-            apk.optLong("size"), whatsNew(o.optString("body")),
-        )
+    /** The newest release, with the news of every version after [local]. */
+    fun parse(json: String, local: String): Release? {
+        val list = JSONArray(json)
+        val all = (0 until list.length()).map(list::getJSONObject)
+            .filter { !it.optBoolean("draft") && !it.optBoolean("prerelease") }
+            .mapNotNull { o ->
+                val assets = o.getJSONArray("assets")
+                val apk = (0 until assets.length()).map(assets::getJSONObject)
+                    .firstOrNull { it.getString("name").endsWith(".apk") } ?: return@mapNotNull null
+                Release(
+                    o.getString("tag_name").removePrefix("v"), apk.getString("browser_download_url"),
+                    apk.optLong("size"), whatsNew(o.optString("body")),
+                )
+            }
+            .sortedWith { a, b -> if (isNewer(a.version, b.version)) -1 else if (isNewer(b.version, a.version)) 1 else 0 }
+        val top = all.firstOrNull() ?: return null
+        val missed = all.filter { isNewer(it.version, local) }
+        if (missed.isEmpty()) return top
+        return top.copy(notes = missed.flatMap { it.notes }.distinct().take(12), behind = missed.size)
     }
 
     /** The "- " lines under "## What's new"; CI writes them from the commits. */

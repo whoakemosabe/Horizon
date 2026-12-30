@@ -1,13 +1,12 @@
 package live.forza.horizon
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.launch
 import live.forza.horizon.ui.Feel
 import live.forza.horizon.ui.HomeScreen
 import live.forza.horizon.ui.HorizonTheme
@@ -21,6 +20,12 @@ class MainActivity : ComponentActivity() {
         window.isNavigationBarContrastEnforced = false
         Feel.start(this)
         setContent { HorizonTheme { HomeScreen() } }
-        if (savedInstanceState == null) lifecycleScope.launch { Updater.check() }
+        if (savedInstanceState == null) onNewIntent(intent)
+    }
+
+    /** The notification about a new version leads to its popup. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == Updater.OPEN) Updater.show()
     }
 }

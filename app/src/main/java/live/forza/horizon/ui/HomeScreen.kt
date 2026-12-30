@@ -108,8 +108,8 @@ import live.forza.horizon.sky.SkyState
 import live.forza.horizon.sky.SkyView
 import live.forza.horizon.sky.Tilt
 import live.forza.horizon.sky.smooth
-import live.forza.horizon.update.UpdateState
 import live.forza.horizon.update.Updater
+import live.forza.horizon.update.release
 import org.intellij.lang.annotations.Language
 
 /** Asks for the location once, keeps the weather fresh, and shows a first screen until there is some. */
@@ -128,7 +128,12 @@ fun HomeScreen() {
         val job = scope.launch {
             while (true) { store.refresh(15); delay(5 * 60_000L) }
         }
-        onPauseOrDispose { job.cancel() }
+        // A new version shows up within two minutes while the app is open.
+        val news = scope.launch {
+            while (true) { Updater.look(store.context); delay(2 * 60_000L) }
+        }
+        Updater.visible = true
+        onPauseOrDispose { job.cancel(); news.cancel(); Updater.visible = false }
     }
     LaunchedEffect(Unit) { if (!store.canLocate && store.spots.isEmpty()) ask.launch(Manifest.permission.ACCESS_COARSE_LOCATION) }
 
@@ -166,6 +171,7 @@ fun HomeScreen() {
     if (cities) CitiesPanel(store, scope, { store.index = it }) { cities = false }
     if (spot != null && weather != null) MapScreen(map, spot, weather, store.warnings) { map = false }
     SettingsScreen(settings, store) { settings = false }
+    UpdatePopup()
 }
 
 @Composable
@@ -347,9 +353,7 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
                 key(w.id) { Glass(100 + w.id.hashCode().mod(1000), 0) { WarningCard(w, state.now, state.weather.offset) } }
             }
             val update = Updater.state
-            if (update is UpdateState.Ready || update is UpdateState.Downloading || update is UpdateState.Installing ||
-                (update is UpdateState.Failed && update.release != null)
-            ) Glass(0, 0) { UpdateCard(update) }
+            if (update.release != null) Glass(0, 0, onClick = Updater::show) { UpdateCard(update) }
             rows.forEachIndexed { row, cards ->
                 key(cards.joinToString()) {
                     if (!cards[0].small) Glass(1 + cards[0].ordinal, row, onClick = { openCard(cards[0]) }.takeIf { cards[0] in opens }) { CardContent(cards[0], state, openMap) }
@@ -524,31 +528,6 @@ private fun RollingNumber(text: String, weight: FontWeight) = Row {
                 },
                 label = "digit",
             ) { Text("$it", fontSize = 150.sp, lineHeight = 170.sp, letterSpacing = (-5).sp, fontWeight = weight, softWrap = false) }
-        }
-    }
-}
-
-@Composable
-private fun UpdateCard(update: UpdateState) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val release = when (update) {
-        is UpdateState.Ready -> update.release
-        is UpdateState.Downloading -> update.release
-        is UpdateState.Installing -> update.release
-        is UpdateState.Failed -> update.release
-        else -> null
-    } ?: return
-    Column(Modifier.padding(18.dp, 16.dp)) {
-        CardTitle(Icons.DownloadSimple, "Version ${release.version} is ready")
-        release.notes.take(4).forEach { Text(it, Modifier.padding(top = 8.dp), fontSize = 15.sp, lineHeight = 20.sp) }
-        if (update is UpdateState.Failed) Text(update.message, Modifier.padding(top = 8.dp), color = Color(0xFFFFC2B8))
-        Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            when (update) {
-                is UpdateState.Downloading -> Text("Downloading ${(update.progress * 100).roundToInt()}%", fontWeight = FontWeight.SemiBold)
-                is UpdateState.Installing -> Text("Installing", fontWeight = FontWeight.SemiBold)
-                else -> Pill("Update") { scope.launch { Updater.install(context.applicationContext, release) } }
-            }
         }
     }
 }

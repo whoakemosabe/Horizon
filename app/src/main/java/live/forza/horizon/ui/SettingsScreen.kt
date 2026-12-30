@@ -232,9 +232,9 @@ private fun MainPage(store: Store, go: (Page) -> Unit) {
                 )
             }
             when (update) {
-                is UpdateState.Ready -> Pill("Update") { scope.launch { Updater.install(context.applicationContext, update.release) } }
-                is UpdateState.Downloading, is UpdateState.Installing, UpdateState.Checking -> {}
-                else -> Pill("Check") { scope.launch { Updater.check() } }
+                is UpdateState.Ready, is UpdateState.Downloading -> Pill("Show") { Updater.show() }
+                is UpdateState.Installing, UpdateState.Checking -> {}
+                else -> Pill("Check") { scope.launch { Updater.check(context) } }
             }
         }
         Updater.latest?.takeIf { it.notes.isNotEmpty() }?.let { r ->

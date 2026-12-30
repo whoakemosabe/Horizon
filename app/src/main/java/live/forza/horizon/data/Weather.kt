@@ -68,26 +68,23 @@ fun codeLabel(code: Int, night: Boolean): String = when (code) {
     else -> "Cloudy"
 }
 
-/** The picture for a WMO weather code. The ones for [notification] change with Android's light and dark theme. */
+/** The picture for a WMO weather code. */
 @DrawableRes
-fun codeIcon(code: Int, night: Boolean, notification: Boolean = false): Int {
-    fun pick(app: Int, plain: Int) = if (notification) plain else app
-    return when (code) {
-        0, 1 -> if (night) pick(R.drawable.w_moon, R.drawable.wn_moon) else pick(R.drawable.w_sun, R.drawable.wn_sun)
-        2 -> if (night) pick(R.drawable.w_moon_cloud, R.drawable.wn_moon_cloud) else pick(R.drawable.w_sun_cloud, R.drawable.wn_sun_cloud)
-        45, 48 -> pick(R.drawable.w_fog, R.drawable.wn_fog)
-        51, 53, 55 -> pick(R.drawable.w_drizzle, R.drawable.wn_drizzle)
-        56, 57, 66, 67 -> pick(R.drawable.w_sleet, R.drawable.wn_sleet)
-        61, 63 -> pick(R.drawable.w_rain, R.drawable.wn_rain)
-        65, 82 -> pick(R.drawable.w_rain_heavy, R.drawable.wn_rain_heavy)
-        71, 73, 77 -> pick(R.drawable.w_snow, R.drawable.wn_snow)
-        75 -> pick(R.drawable.w_snow_heavy, R.drawable.wn_snow_heavy)
-        80, 81 -> if (night) pick(R.drawable.w_showers_night, R.drawable.wn_showers_night) else pick(R.drawable.w_showers_day, R.drawable.wn_showers_day)
-        85, 86 -> if (night) pick(R.drawable.w_snow_showers_night, R.drawable.wn_snow_showers_night) else pick(R.drawable.w_snow_showers_day, R.drawable.wn_snow_showers_day)
-        95 -> pick(R.drawable.w_thunder, R.drawable.wn_thunder)
-        96, 99 -> pick(R.drawable.w_hail, R.drawable.wn_hail)
-        else -> pick(R.drawable.w_cloud, R.drawable.wn_cloud)
-    }
+fun codeIcon(code: Int, night: Boolean): Int = when (code) {
+    0, 1 -> if (night) R.drawable.w_moon else R.drawable.w_sun
+    2 -> if (night) R.drawable.w_moon_cloud else R.drawable.w_sun_cloud
+    45, 48 -> R.drawable.w_fog
+    51, 53, 55 -> R.drawable.w_drizzle
+    56, 57, 66, 67 -> R.drawable.w_sleet
+    61, 63 -> R.drawable.w_rain
+    65, 82 -> R.drawable.w_rain_heavy
+    71, 73, 77 -> R.drawable.w_snow
+    75 -> R.drawable.w_snow_heavy
+    80, 81 -> if (night) R.drawable.w_showers_night else R.drawable.w_showers_day
+    85, 86 -> if (night) R.drawable.w_snow_showers_night else R.drawable.w_snow_showers_day
+    95 -> R.drawable.w_thunder
+    96, 99 -> R.drawable.w_hail
+    else -> R.drawable.w_cloud
 }
 
 /** A saved place. The first one, "here", follows the phone. */
@@ -128,6 +125,17 @@ class Weather(
         next.firstOrNull { Sky.of(it.code) == Sky.Thunder }?.let { return "Thunder ${at(it)}" }
         next.firstOrNull { it.gust >= Prefs.windLimit }?.let { h -> return "Strong wind ${at(h)}, gusts to ${windText(next.maxOf { it.gust })}" }
         next.firstOrNull { it.temp < 1 }?.let { return "Ice is possible ${at(it)}" }
+        return null
+    }
+
+    /** The one thing to know now, in a few words. Null when nothing happens: then the sky itself says it best. */
+    fun headline(now: Double): String? {
+        val next = hours.filter { it.time > now - 1800 && it.time < now + 12 * 3600 }
+        fun at(h: Hour) = if (h.time <= now) "now" else "from ${clock(h.time.toDouble(), offset)}"
+        next.firstOrNull { Sky.of(it.code) == Sky.Thunder }?.let { return "Thunder ${at(it)}" }
+        next.firstOrNull { it.gust >= Prefs.windLimit }?.let { return "Strong wind ${at(it)}" }
+        outlook(now).let { if (!it.startsWith("Dry")) return it.replace("for the next 12 hours", "all day") }
+        next.firstOrNull { it.temp < .5f }?.takeIf { temp >= 1 }?.let { return "Ice ${at(it)}" }
         return null
     }
 
