@@ -190,8 +190,8 @@ class RefreshJob : JobService() {
             val store = Store.get(this@RefreshJob)
             val spot = Notifier.spot(store)
             store.refresh(Prefs.minutes - 5, locate = Prefs.follow && spot?.isHere == true && store.canFollow, only = spot)
-            Alerts.check(store)
             Brief.send(store)
+            Alerts.check(store)
             Updater.look(store.context)
             jobFinished(params, false)
         }

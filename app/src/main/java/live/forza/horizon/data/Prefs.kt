@@ -80,6 +80,8 @@ object Prefs {
     /** Always holds every card once, also after an update adds a new one. */
     var order: List<Card> by Saved("s_order", Card.entries.toList(), { withNew(cards(it)) }, { l -> l.joinToString(",") { it.name } })
     var hidden: Set<Card> by Saved("s_hidden", emptySet(), { cards(it).toSet() }, { l -> l.joinToString(",") { it.name } })
+    /** The card that matters now moves up by itself. */
+    var smart by flag("s_smart", true)
     var curve by pick("s_curve", Curve.Temp)
     var mapRain by flag("s_map_rain", true)
     var mapWind by flag("s_map_wind", true)

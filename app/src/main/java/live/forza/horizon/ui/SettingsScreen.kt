@@ -342,6 +342,9 @@ private fun CardsPage() {
         Prefs.order = list
         return true
     }
+    Column(Modifier.padding(bottom = 16.dp).fillMaxWidth().background(Color.White.copy(.07f), CardShape).padding(18.dp, 6.dp)) {
+        Toggle("Smart card", Prefs.smart, "The card that matters now moves up under the 24 hours, such as wind before a storm") { Prefs.smart = it }
+    }
     Text("Drag the handle to change the order.", Modifier.padding(start = 4.dp, bottom = 12.dp), color = Soft)
     Column(Modifier.fillMaxWidth().background(Color.White.copy(.07f), CardShape).padding(vertical = 6.dp)) {
         for (c in Prefs.order) key(c) {

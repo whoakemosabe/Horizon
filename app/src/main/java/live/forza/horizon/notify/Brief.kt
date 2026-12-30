@@ -19,6 +19,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import live.forza.horizon.MainActivity
 import live.forza.horizon.R
 import live.forza.horizon.data.Aurora
+import live.forza.horizon.data.Day
 import live.forza.horizon.data.Hour
 import live.forza.horizon.data.Prefs
 import live.forza.horizon.data.Sky
@@ -37,13 +38,8 @@ object Brief {
 
     /** A title and a few short lines. Null when the forecast does not reach that far. */
     fun write(w: Weather, now: Double, evening: Boolean, warnings: List<Warning> = emptyList(), aurora: Aurora? = null): Pair<String, List<String>>? {
-        val today = w.days.indexOfFirst { now >= it.start && now < it.start + 86400 }.takeIf { it >= 0 } ?: return null
-        val day = w.days.getOrNull(if (evening) today + 1 else today) ?: return null
-        // The hours when people are up.
-        val hours = w.hours.filter { it.time >= maxOf(day.start + 6 * 3600.0, now - 1800) && it.time < day.start + 24 * 3600 }
-        if (hours.size < 3) return null
+        val (day, hours) = reach(w, now, evening) ?: return null
         fun from(h: Hour) = if (h === hours.first()) if (hours.first().time < day.start + 11 * 3600) "in the morning" else "now" else "from ${clock(h.time.toDouble(), w.offset)}"
-        fun wet(h: Hour) = h.mm >= .1f && Sky.of(h.code) in listOf(Sky.Rain, Sky.Snow, Sky.Thunder)
         val gust = hours.maxOf { it.gust }
         val thunder = hours.firstOrNull { Sky.of(it.code) == Sky.Thunder }?.let { "thunder ${from(it)}" }
         val storm = hours.firstOrNull { it.gust >= Prefs.windLimit }?.let { "strong wind ${from(it)}" }
@@ -73,6 +69,26 @@ object Brief {
         return title to lines
     }
 
+    /** The day it is about, and the hours of it when people are up. */
+    private fun reach(w: Weather, now: Double, evening: Boolean): Pair<Day, List<Hour>>? {
+        val today = w.days.indexOfFirst { now >= it.start && now < it.start + 86400 }.takeIf { it >= 0 } ?: return null
+        val day = w.days.getOrNull(if (evening) today + 1 else today) ?: return null
+        val hours = w.hours.filter { it.time >= maxOf(day.start + 6 * 3600.0, now - 1800) && it.time < day.start + 24 * 3600 }
+        return if (hours.size < 3) null else day to hours
+    }
+
+    private fun wet(h: Hour) = h.mm >= .1f && Sky.of(h.code) in listOf(Sky.Rain, Sky.Snow, Sky.Thunder)
+
+    /** The same news for the alerts, so that they don't repeat it. */
+    fun said(w: Weather, now: Double, evening: Boolean): List<Said> {
+        val hours = reach(w, now, evening)?.second ?: return emptyList()
+        return listOfNotNull(
+            hours.firstOrNull { Sky.of(it.code) == Sky.Thunder }?.let { Said(Kind.Thunder, it.time.toDouble(), 0f) },
+            hours.firstOrNull { it.gust >= Prefs.windLimit }?.let { Said(Kind.Wind, it.time.toDouble(), hours.maxOf { h -> h.gust }) },
+            hours.firstOrNull(::wet)?.let { Said(Kind.Rain, it.time.toDouble(), 0f) },
+        )
+    }
+
     private fun intent(c: Context) =
         PendingIntent.getBroadcast(c, ID, Intent(c, BriefReceiver::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
@@ -98,7 +114,7 @@ object Brief {
         val now = System.currentTimeMillis() / 1000.0
         if (now - w.fetched / 1000 > 12 * 3600) return // too old to trust
         val (title, lines) = write(w, now, Prefs.briefAt >= EVENING, store.warningsAt(spot, now), store.aurora[spot.id]) ?: return
-        store.prefs.edit { putString("brief", today) }
+        store.prefs.edit { putString("brief", today); putString("said", said(w, now, Prefs.briefAt >= EVENING).joinToString(";")) }
         val manager = c.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("brief", "Daily summary", NotificationManager.IMPORTANCE_DEFAULT))
         manager.notify(

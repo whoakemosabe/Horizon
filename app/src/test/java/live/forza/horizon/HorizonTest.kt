@@ -11,7 +11,11 @@ import live.forza.horizon.data.TempUnit
 import live.forza.horizon.data.WindUnit
 import live.forza.horizon.data.hourLabel
 import live.forza.horizon.data.windText
+import live.forza.horizon.data.lead
+import live.forza.horizon.data.leading
+import live.forza.horizon.notify.Alert
 import live.forza.horizon.notify.Alerts
+import live.forza.horizon.notify.Said
 import live.forza.horizon.notify.Brief
 import live.forza.horizon.notify.Kind
 import live.forza.horizon.data.Spot
@@ -253,5 +257,36 @@ class HorizonTest {
     @Test fun `a report never holds a place`() {
         val text = Crash.clean("java.io.IOException: https://a/b?latitude=63.98&longitude=-22.55&x=1 and ?lat=1.5&lon=-2.5")
         assertEquals("java.io.IOException: https://a/b?latitude=x&longitude=x&x=1 and ?lat=x&lon=x", text)
+    }
+
+    @Test fun `one storm is one message`() {
+        val t = midnight + 19 * 3600.0
+        val wind = Alert(Kind.Wind, "Strong wind", t, "", 20f)
+        val snow = Alert(Kind.Rain, "Snow", t, "")
+        assertEquals("Strong wind and snow from 19:00", Alerts.title(listOf(wind, snow), 0))
+        assertEquals("Rain from 18:00, strong wind from 19:00", Alerts.title(listOf(wind, Alert(Kind.Rain, "Rain", t - 3600, "")), 0))
+        val said = Said.read(listOf(Said(Kind.Wind, t, 20f), Said(Kind.Rain, t, 0f)).joinToString(";"))
+        assertTrue(said.any { it.covers(wind) })
+        assertFalse(said.any { it.covers(Alert(Kind.Wind, "", t, "", 27f)) }) // much stronger
+        assertFalse(said.any { it.covers(Alert(Kind.Wind, "", t - 2 * 3600, "", 20f)) }) // earlier
+        assertFalse(said.any { it.covers(Alert(Kind.Ice, "", t, "")) })
+        val w = Weather.parse(forecast(), null, 0f, 0)
+        assertEquals(listOf(Kind.Wind, Kind.Rain).filter { k -> Brief.said(w, midnight + 7 * 3600.0, false).any { it.kind == k } }, Brief.said(w, midnight + 7 * 3600.0, false).map { it.kind })
+    }
+
+    @Test fun `an official storm warning covers wind and snow, but not thunder`() {
+        val w = warning().single()
+        val at = w.from + 3600
+        assertTrue(Alerts.covered(Alert(Kind.Wind, "", at, ""), listOf(w))); assertTrue(Alerts.covered(Alert(Kind.Rain, "", at, ""), listOf(w)))
+        assertFalse(Alerts.covered(Alert(Kind.Thunder, "", at, ""), listOf(w))); assertFalse(Alerts.covered(Alert(Kind.Wind, "", w.until + 3600, ""), listOf(w)))
+    }
+
+    @Test fun `the card that matters moves up and the rest keep their order`() {
+        val w = Weather.parse(forecast(), null, 0f, 0)
+        assertEquals(listOf(Card.Wind, Card.Feels), lead(w, home, midnight + 15 * 3600.0, null))
+        assertEquals(listOf(Card.Map), lead(w, home, midnight + 26 * 3600.0, null))
+        assertEquals(emptyList<Card>(), lead(w, home, midnight + 5 * 3600.0, null))
+        assertEquals(listOf(Card.Hours, Card.Wind, Card.Map, Card.Days), listOf(Card.Hours, Card.Map, Card.Days, Card.Wind).leading(listOf(Card.Wind, Card.Feels)))
+        assertEquals(listOf(Card.Air, Card.Map), listOf(Card.Map, Card.Air).leading(listOf(Card.Air)))
     }
 }

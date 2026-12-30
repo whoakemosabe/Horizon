@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -86,6 +87,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.shapes.Capsule
@@ -103,6 +105,8 @@ import live.forza.horizon.data.Sun
 import live.forza.horizon.data.clock
 import live.forza.horizon.data.codeLabel
 import live.forza.horizon.data.degrees
+import live.forza.horizon.data.lead
+import live.forza.horizon.data.leading
 import live.forza.horizon.notify.Notifier
 import live.forza.horizon.sky.Pace
 import live.forza.horizon.sky.SkyState
@@ -321,7 +325,17 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
                 .offset { IntOffset(slide.value.roundToInt(), band.pull.roundToInt()) },
         ) {
             Spacer(Modifier.height(top + 342.dp))
-            val rows = cardRows(Prefs.order.filter {
+            // It is chosen when the app opens, for another city, or while the page is at its top: never under a finger.
+            var first by remember { mutableStateOf(lead(state.weather, state.spot, state.now, store.aurora[state.spot.id])) }
+            var chosen by remember { mutableStateOf(state.spot.id) }
+            val resumed by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+            LaunchedEffect(state.spot.id, state.weather, store.aurora[state.spot.id], resumed) {
+                if (scroll.value == 0 || chosen != state.spot.id) {
+                    first = lead(state.weather, state.spot, state.now, store.aurora[state.spot.id])
+                    chosen = state.spot.id
+                }
+            }
+            val rows = cardRows((if (Prefs.smart) Prefs.order.leading(first) else Prefs.order).filter {
                 // In summer the nights are too light, and outside Iceland there is no forecast for it.
                 it !in Prefs.hidden && (it != Card.Aurora || store.aurora[state.spot.id]?.nights(state.now)?.isNotEmpty() == true)
             })
