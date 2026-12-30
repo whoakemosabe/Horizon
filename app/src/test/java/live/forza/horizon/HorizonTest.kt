@@ -17,6 +17,7 @@ import live.forza.horizon.data.Station
 import live.forza.horizon.data.Sun
 import live.forza.horizon.data.Warning
 import live.forza.horizon.data.Weather
+import live.forza.horizon.data.change
 import live.forza.horizon.data.clock
 import live.forza.horizon.data.compassName
 import live.forza.horizon.data.degrees
@@ -218,5 +219,9 @@ class HorizonTest {
         assertEquals(midnight + 23 * 3600.0, w.event(midnight + 75600.0)!!.from, .1)
         assertEquals("Snow all day", w.event(midnight + 26 * 3600.0)?.text)
         assertNull(w.event(midnight + 3 * 3600.0)?.text?.takeIf { it.length > 24 })
+    }
+
+    @Test fun `an update says what changed, by the numbers on the screen`() {
+        assertEquals("no change", change(1.4f, .6f)); assertEquals("1° colder", change(.6f, .4f)); assertEquals("3° warmer", change(-2f, 1f))
     }
 }

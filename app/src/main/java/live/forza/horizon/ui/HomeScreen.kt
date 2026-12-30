@@ -185,14 +185,8 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
 
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
-    val band = remember {
-        RubberBand(scope, { screen.value * dp * .6f }) { pull ->
-            if (pull > 99 * dp) {
-                Feel.land()
-                scope.launch { store.refresh(0) }
-            }
-        }
-    }
+    val fresh = remember { Refresh(store, scope) }
+    val band = remember { RubberBand(scope, { screen.value * dp * .6f }) { pull -> fresh.release(pull / dp) * dp }.also { fresh.settle = it::settle } }
     val backdrop = rememberLayerBackdrop()
     val calm = Prefs.calm
 
@@ -231,8 +225,8 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
     LaunchedEffect(band) {
         var step = 0
         snapshotFlow { (band.pull / dp / 11).toInt() }.collect { now ->
-            if (now > step && now in 1..7) Feel.notch(now / 9f)
-            if (now >= 9 && step < 9) Feel.grab()
+            if (now > step && now in 1..7 && !fresh.busy) Feel.notch(now / 9f)
+            if (now >= 9 && step < 9 && !fresh.busy) Feel.grab()
             step = now
         }
     }
@@ -375,6 +369,7 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
     Box(Modifier.align(Alignment.TopCenter).widthIn(max = 560.dp).fillMaxSize().padding(top = top)) {
         Box(Modifier.graphicsLayer { translationX = slide.value * .9f; alpha = fade() }) {
             Hero(state, ::progress, { scroll.value.toFloat() }, { band.pull.coerceAtLeast(0f) })
+            PullSun(fresh, state) { band.pull.coerceAtLeast(0f) / dp }
         }
         if (store.spots.size > 1) Row(
             Modifier.padding(start = 22.dp).graphicsLayer { translationY = 50 * dp; alpha = 1 - smooth(0f, .4f, progress()) },

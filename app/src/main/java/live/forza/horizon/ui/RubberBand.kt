@@ -9,15 +9,21 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.unit.Velocity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.sign
 
-/** Pulls past the edge with growing resistance, then springs back with the finger's speed. */
+/**
+ * Pulls past the edge with growing resistance, then springs back with the finger's speed. [onRelease] gets
+ * how far it was pulled and says where it comes to rest: 0, or a place to wait until [settle].
+ */
 @Stable
 class RubberBand(
-    private val scope: CoroutineScope, private val reach: () -> Float, private val onRelease: (Float) -> Unit,
+    private val scope: CoroutineScope, private val reach: () -> Float, private val onRelease: (Float) -> Float,
 ) : OverscrollEffect {
     private val offset = Animatable(0f)
 
@@ -46,8 +52,18 @@ class RubberBand(
     }
 
     override suspend fun applyToFling(velocity: Velocity, performFling: suspend (Velocity) -> Velocity) {
-        onRelease(offset.value)
+        val rest = onRelease(offset.value)
         val left = if (offset.value != 0f) velocity else velocity - performFling(velocity)
-        offset.animateTo(0f, spring(dampingRatio = .82f, stiffness = 190f), initialVelocity = left.y * .5f)
+        // A flick back up means that the finger wants to go on.
+        offset.animateTo(if (left.y < -200) 0f else rest, spring(dampingRatio = .82f, stiffness = 190f), initialVelocity = left.y * .5f)
+    }
+
+    /** Lets go of the place where it waits. A finger that pulls again goes first. */
+    suspend fun settle() {
+        try {
+            offset.animateTo(0f, spring(dampingRatio = .9f, stiffness = 150f))
+        } catch (_: CancellationException) {
+            currentCoroutineContext().ensureActive()
+        }
     }
 }

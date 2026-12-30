@@ -116,6 +116,12 @@ fun degrees(t: Float): String {
 /** The same number that [degrees] shows, for comparing two temperatures. */
 fun shown(t: Float): Int = (if (Prefs.temp == TempUnit.F) t * 1.8f + 32 else t).roundToInt()
 
+/** What an update did to the temperature on the screen. */
+fun change(before: Float, after: Float): String {
+    val d = shown(after) - shown(before)
+    return if (d == 0) "no change" else "${abs(d)}° ${if (d > 0) "warmer" else "colder"}"
+}
+
 fun windNumber(ms: Float): String = "${(ms * Prefs.wind.per).roundToInt()}"
 fun windText(ms: Float): String = "${windNumber(ms)} ${Prefs.wind.label}"
 fun rainText(mm: Float): String = if (Prefs.rain == RainUnit.Mm) "%.1f mm".format(mm) else "%.2f in".format(mm / 25.4f)
