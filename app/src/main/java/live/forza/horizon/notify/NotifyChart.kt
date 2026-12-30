@@ -1,6 +1,8 @@
 package live.forza.horizon.notify
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -10,15 +12,18 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import live.forza.horizon.data.Event
+import live.forza.horizon.data.Prefs
 import live.forza.horizon.data.Sky
 import live.forza.horizon.data.Weather
+import live.forza.horizon.data.clock
 import live.forza.horizon.data.degrees
 import live.forza.horizon.data.hourLabel
 import live.forza.horizon.data.hourOf
 
 /** The next 12 hours for the notification: one line from warm to cold, and bars where it rains or snows. */
-class NotifyChart(private val w: Weather, private val now: Double, fontScale: Float) {
-    private val scale = fontScale.coerceIn(.9f, 1.25f)
+class NotifyChart(private val c: Context, private val w: Weather, private val now: Double, private val event: Event?) {
+    private val scale = c.resources.configuration.fontScale.coerceIn(.9f, 1.25f)
 
     /** Now, and then every second whole hour. */
     private fun time(i: Float): Double {
@@ -27,12 +32,30 @@ class NotifyChart(private val w: Weather, private val now: Double, fontScale: Fl
     }
 
     private val temps = FloatArray(COLUMNS) { w.tempAt(time(it.toFloat()), now) }
-    val last get() = temps.last()
+
+    /** When the 12 hours end. */
+    val end = time(COLUMNS - 1f).let { if (Prefs.clock24) clock(it, w.offset) else hourLabel(hourOf(it, w.offset)) }
+
+    /** Where a time lies on the line, counted in columns. */
+    private fun place(t: Double): Float {
+        val second = time(1f)
+        return (if (t < second) (t - now) / (second - now) else 1 + (t - second) / 7200).toFloat().coerceIn(0f, COLUMNS - 1f)
+    }
+
+    /** What stands in the bar, from now to the end: temperatures, and null where the event starts. */
+    fun slots(): List<String?> {
+        fun row(n: Int) = List(n) { degrees(w.tempAt(time((it + .5f) * (COLUMNS - 1) / n), now)) }
+        // Wide numbers, such as −12°, get more room each.
+        val row = row(when (temps.maxOf { degrees(it).length }) { 2 -> 6; 3 -> 5; else -> 3 })
+        val at = event?.let { (place(it.from) / (COLUMNS - 1) * row.size).toInt().coerceAtMost(row.lastIndex) }
+        return row.mapIndexed { i, t -> t.takeIf { i != at } }
+    }
+
     private val lo = temps.min()
     private val hi = temps.max()
 
     /** Read aloud instead of the picture. */
-    val words = "Next 12 hours, from ${degrees(temps.first())} to ${degrees(last)}, ${w.outlook(now).replaceFirstChar(Char::lowercase)}"
+    val words = "Next 12 hours, from ${degrees(temps.first())} to ${degrees(temps.last())}, ${w.outlook(now).replaceFirstChar(Char::lowercase)}"
 
     private fun color(t: Float, dark: Boolean): Int {
         // A day that hardly changes stays in the middle, or one degree would look like summer and winter.
@@ -45,12 +68,12 @@ class NotifyChart(private val w: Weather, private val now: Double, fontScale: Fl
         return Color.rgb(mix(16), mix(8), mix(0))
     }
 
-    /** For the closed notification. It is stretched to the width there is. */
+    /** The colors for the closed notification. The layout stretches them and rounds the ends. */
     fun bar(): Bitmap {
-        val out = Bitmap.createBitmap(600, 18, Bitmap.Config.ARGB_8888)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        p.shader = LinearGradient(0f, 0f, 600f, 0f, IntArray(COLUMNS) { color(temps[it], true) }, null, Shader.TileMode.CLAMP)
-        Canvas(out).drawRoundRect(0f, 0f, 600f, 18f, 9f, 9f, p)
+        val out = Bitmap.createBitmap(256, 1, Bitmap.Config.ARGB_8888)
+        val p = Paint()
+        p.shader = LinearGradient(0f, 0f, 256f, 0f, IntArray(COLUMNS) { color(temps[it], true) }, null, Shader.TileMode.CLAMP)
+        Canvas(out).drawPaint(p)
         return out
     }
 
@@ -62,10 +85,13 @@ class NotifyChart(private val w: Weather, private val now: Double, fontScale: Fl
         val wet = (0..12).map { w.hour(time(it / 2f)) }
         val rainy = wet.any { it.mm >= .05f }
         // Without rain there is no empty strip for it.
-        val roof = 9 * d
+        // An event that has begun is under the dot already.
+        val mark = event?.takeIf { it.from > now }
+        val roof = (if (mark == null) 9 else 12) * d
+        val gap = (if (mark == null) 8 else 11) * d
         val fall = 22 * d
         val rain = if (rainy) 27 * d else 0f
-        val ground = roof + fall + text * 1.75f + rain
+        val ground = roof + fall + gap - 8 * d + text * 1.75f + rain
         val high = ground + note * 1.65f
         val out = Bitmap.createBitmap(wide.roundToInt(), high.roundToInt(), Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
@@ -107,13 +133,30 @@ class NotifyChart(private val w: Weather, private val now: Double, fontScale: Fl
         p.color = ink
         canvas.drawCircle(x(0f), y(temps[0]), 7 * d, p)
 
+        mark?.let {
+            // Never on top of the dot.
+            val at = place(it.from).coerceAtLeast(.44f)
+            val cx = x(at)
+            val cy = y(w.tempAt(time(at), now))
+            // A clear ring sets it off from the line.
+            p.blendMode = BlendMode.CLEAR
+            canvas.drawCircle(cx, cy, 13.5f * d, p)
+            p.blendMode = null
+            canvas.drawCircle(cx, cy, 10.5f * d, p)
+            val r = (6.5f * d).roundToInt()
+            c.getDrawable(it.icon)!!.mutate().apply {
+                setTint(if (dark) 0xFF16233F.toInt() else Color.WHITE)
+                setBounds(cx.roundToInt() - r, cy.roundToInt() - r, cx.roundToInt() + r, cy.roundToInt() + r)
+            }.draw(canvas)
+        }
+
         p.textAlign = Paint.Align.CENTER
         for (i in 0 until COLUMNS) {
             p.typeface = Typeface.create(Typeface.DEFAULT, 600, false)
             p.textSize = text
             p.color = ink
             // The degree sign hangs to the right, so the number itself is centered.
-            canvas.drawText(degrees(temps[i]), x(i.toFloat()) + text * .14f, y(temps[i]) + 8 * d + text, p)
+            canvas.drawText(degrees(temps[i]), x(i.toFloat()) + text * .14f, y(temps[i]) + gap + text, p)
             p.typeface = Typeface.create(Typeface.DEFAULT, 400, false)
             p.textSize = note
             p.color = soft

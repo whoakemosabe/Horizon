@@ -84,10 +84,11 @@ object Notifier {
         val now = System.currentTimeMillis() / 1000.0
         val condition = codeLabel(w.code, Sun.height(spot, now) < 0)
         val official = store.warningsAt(spot, now).firstOrNull()
-        val title = official?.let { "${it.level.label}: ${it.event.lowercase()}" } ?: w.headline(now) ?: condition
-        val feels = "Feels like ${degrees(w.feels)}, wind ${windText(w.wind)}"
+        val event = w.event(now)
+        val title = official?.let { "${it.level.label}: ${it.event.lowercase()}" } ?: event?.text ?: condition
+        val feels = "Feels like ${degrees(w.feels)}, wind ${windText(w.wind)}".replace(" m/s", "\u00A0m/\u2060s") // stays on one line
         val text = if (official != null) "${official.time(now, w.offset)}. $feels" else feels
-        val chart = NotifyChart(w, now, c.resources.configuration.fontScale)
+        val chart = NotifyChart(c, w, now, event.takeIf { official == null }) // the icon must fit the title
 
         fun RemoteViews.both() {
             setTextViewText(R.id.temp, degrees(w.temp))
@@ -107,10 +108,15 @@ object Notifier {
                 setTextViewText(R.id.title, official.event.lowercase().replaceFirstChar(Char::uppercase))
                 setContentDescription(R.id.mark, "${official.level.label} warning")
             }
-            setViewVisibility(R.id.later, if (official == null) View.VISIBLE else View.GONE)
-            setTextViewText(R.id.later, degrees(chart.last))
+            setTextViewText(R.id.end, chart.end)
             setImageViewBitmap(R.id.bar, chart.bar())
             setContentDescription(R.id.bar, chart.words)
+            removeAllViews(R.id.slots)
+            for (slot in chart.slots()) addView(
+                R.id.slots,
+                if (slot == null) RemoteViews(c.packageName, R.layout.notify_event).apply { setImageViewResource(R.id.icon, event!!.icon); setInt(R.id.icon, "setColorFilter", Color.WHITE) }
+                else RemoteViews(c.packageName, R.layout.notify_temp).apply { setTextViewText(R.id.number, slot) },
+            )
         }
         val open = RemoteViews(c.packageName, R.layout.notify_open).apply {
             both()

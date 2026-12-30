@@ -214,8 +214,9 @@ class HorizonTest {
 
     @Test fun `the headline is short and the most important thing`() {
         val w = Weather.parse(forecast(), null, 0f, 0)
-        assertEquals("Strong wind from 23:00", w.headline(midnight + 75600.0)) // before the snow at 01:00
-        assertEquals("Snow all day", w.headline(midnight + 26 * 3600.0))
-        assertNull(w.headline(midnight + 3 * 3600.0)?.takeIf { it.length > 24 })
+        assertEquals("Strong wind from 23:00", w.event(midnight + 75600.0)?.text) // before the snow at 01:00
+        assertEquals(midnight + 23 * 3600.0, w.event(midnight + 75600.0)!!.from, .1)
+        assertEquals("Snow all day", w.event(midnight + 26 * 3600.0)?.text)
+        assertNull(w.event(midnight + 3 * 3600.0)?.text?.takeIf { it.length > 24 })
     }
 }

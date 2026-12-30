@@ -87,6 +87,9 @@ fun codeIcon(code: Int, night: Boolean): Int = when (code) {
     else -> R.drawable.w_cloud
 }
 
+/** Something worth knowing about the next hours. [from] may lie a little in the past. */
+class Event(val text: String, val icon: Int, val from: Double)
+
 /** A saved place. The first one, "here", follows the phone. */
 data class Spot(val id: String, val name: String, val lat: Double, val lon: Double, val region: String = "") {
     val isHere get() = id == HERE
@@ -128,21 +131,27 @@ class Weather(
         return null
     }
 
-    /** The one thing to know now, in a few words. Null when nothing happens: then the sky itself says it best. */
-    fun headline(now: Double): String? {
-        val next = hours.filter { it.time > now - 1800 && it.time < now + 12 * 3600 }
-        fun at(h: Hour) = if (h.time <= now) "now" else "from ${clock(h.time.toDouble(), offset)}"
-        next.firstOrNull { Sky.of(it.code) == Sky.Thunder }?.let { return "Thunder ${at(it)}" }
-        next.firstOrNull { it.gust >= Prefs.windLimit }?.let { return "Strong wind ${at(it)}" }
-        outlook(now).let { if (!it.startsWith("Dry")) return it.replace("for the next 12 hours", "all day") }
-        next.firstOrNull { it.temp < .5f }?.takeIf { temp >= 1 }?.let { return "Ice ${at(it)}" }
+    /** The next thing that happens: a few words, a picture, and when it starts. Null when nothing does. */
+    fun event(now: Double): Event? {
+        val next = next(now)
+        fun event(h: Hour, what: String, icon: Int) =
+            Event("$what ${if (h.time <= now) "now" else "from ${clock(h.time.toDouble(), offset)}"}", icon, h.time.toDouble())
+        next.firstOrNull { Sky.of(it.code) == Sky.Thunder }?.let { return event(it, "Thunder", R.drawable.n_cloud_lightning) }
+        next.firstOrNull { it.gust >= Prefs.windLimit }?.let { return event(it, "Strong wind", R.drawable.n_wind) }
+        next.firstOrNull(::wet)?.let {
+            val icon = if (Sky.of(it.code) == Sky.Snow) R.drawable.n_snowflake else R.drawable.n_cloud_rain
+            return Event(outlook(now).replace("for the next 12 hours", "all day"), icon, it.time.toDouble())
+        }
+        next.firstOrNull { it.temp < .5f }?.takeIf { temp >= 1 }?.let { return event(it, "Ice", R.drawable.n_snowflake) }
         return null
     }
 
+    private fun next(now: Double) = hours.filter { it.time > now - 1800 && it.time < now + 12 * 3600 }
+    private fun wet(h: Hour) = h.mm >= .1f && Sky.of(h.code) in listOf(Sky.Rain, Sky.Snow, Sky.Thunder)
+
     /** One line about rain and snow in the next 12 hours. */
     fun outlook(now: Double): String {
-        val next = hours.filter { it.time > now - 1800 && it.time < now + 12 * 3600 }
-        fun wet(h: Hour) = h.mm >= .1f && Sky.of(h.code) in listOf(Sky.Rain, Sky.Snow, Sky.Thunder)
+        val next = next(now)
         val first = next.firstOrNull(::wet) ?: return "Dry for the next 12 hours"
         val kind = if (Sky.of(first.code) == Sky.Snow) "Snow" else "Rain"
         if (first !== next.first()) return "$kind from ${clock(first.time.toDouble(), offset)}"
