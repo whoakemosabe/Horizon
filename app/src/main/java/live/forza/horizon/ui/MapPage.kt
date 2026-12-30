@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
@@ -24,6 +25,8 @@ class MapPage(context: Context, spot: Spot, zoom: Double, still: Boolean, privat
     private var gone = false
 
     init {
+        // Without this a WebView in Compose counts as "as tall as its content", and the page gets no height.
+        layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         setBackgroundColor(0xFF0D1628.toInt())
         isVerticalScrollBarEnabled = false
         isHorizontalScrollBarEnabled = false
@@ -78,7 +81,7 @@ class MapPage(context: Context, spot: Spot, zoom: Double, still: Boolean, privat
     fun close() {
         if (gone) return
         gone = true
-        (parent as? android.view.ViewGroup)?.removeView(this)
+        (parent as? ViewGroup)?.removeView(this)
         destroy()
     }
 

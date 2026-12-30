@@ -68,6 +68,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.kyant.shapes.Capsule
 import com.kyant.shapes.RoundedRectangle
 import kotlin.math.abs
 import kotlin.math.floor
@@ -363,7 +364,7 @@ private fun Round(icon: ImageVector, label: String, onClick: () -> Unit) = Box(
 
 @Composable
 private fun Layer(icon: ImageVector, name: String, on: Boolean, set: (Boolean) -> Unit) = Row(
-    Modifier.height(48.dp).clip(RoundedRectangle(24.dp)).background(if (on) Color.White else Panel)
+    Modifier.height(48.dp).clip(Capsule()).background(if (on) Color.White else Panel)
         .toggleable(on, role = Role.Switch) { Feel.switch(it); set(it) }.padding(horizontal = 14.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {

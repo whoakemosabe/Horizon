@@ -204,6 +204,8 @@ globalThis.H = {
   async start(o) {
     spot = point = [o.lon, o.lat]; still = !!o.still; showRain = o.rain ?? true; showWind = (o.wind ?? true)
     pin = document.getElementById('pin')
+    // The app can load this page before it has a size.
+    while (!innerHeight || !innerWidth) await new Promise((r) => setTimeout(r, 30))
     // A worker from a text address works in every WebView; one from a file address does not.
     setWorkerUrl(URL.createObjectURL(new Blob([await (await fetch('worker.js')).text()], { type: 'text/javascript' })))
     map = new Chart({
