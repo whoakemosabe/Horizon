@@ -30,10 +30,12 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Constraints
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.withContext
 import live.forza.horizon.R
 import live.forza.horizon.data.Prefs
 import kotlin.math.roundToInt
@@ -41,24 +43,30 @@ import kotlin.math.roundToInt
 /** The pictures the shader lights, in the graphics memory only. Clouds and moon stay; of the scenes only the last ones used. */
 private object SkyArt {
     private val sky = mapOf("cl0" to R.drawable.art_cloud0, "cl1" to R.drawable.art_cloud1, "cl2" to R.drawable.art_cloud2, "moon" to R.drawable.art_moon)
-    private val kept = object : LinkedHashMap<Pair<Scene?, Int>, Map<String, Bitmap>>(16, .75f, true) {
-        override fun removeEldestEntry(eldest: Map.Entry<Pair<Scene?, Int>, Map<String, Bitmap>>) = size > 10
+    private val own = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val kept = object : LinkedHashMap<Pair<Scene?, Int>, Deferred<Map<String, Bitmap>>>(16, .75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<Pair<Scene?, Int>, Deferred<Map<String, Bitmap>>>) = size > 10
     }
     private val black by lazy { Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.BLACK) } }
 
-    /** [part]: 1 for the whole size, 2 for half of it in both directions. */
-    private suspend fun load(context: Context, scene: Scene?, part: Int): Map<String, Bitmap> = kept[scene to part] ?: withContext(Dispatchers.IO) {
-        val options = { BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.HARDWARE; inScaled = false; inSampleSize = part } }
-        val files = if (scene == null) sky else mapOf("land" to scene.land, "info" to scene.info, "litL" to scene.left, "litR" to scene.right, "lamp" to scene.lamp)
-        files.map { (name, id) -> async { name to (id?.let { BitmapFactory.decodeResource(context.resources, it, options()) } ?: black) } }.awaitAll().toMap()
-    }.also { found ->
-        kept[scene to part] = found
+    /** [part]: 1 for the whole size, 2 for half of it in both directions. Two that ask for the same get the same. Main thread only. */
+    fun load(context: Context, scene: Scene?, part: Int): Deferred<Map<String, Bitmap>> = kept.getOrPut(scene to part) {
+        own.async {
+            val files = if (scene == null) sky else mapOf("land" to scene.land, "info" to scene.info, "litL" to scene.left, "litR" to scene.right, "lamp" to scene.lamp)
+            files.map { (name, id) ->
+                async {
+                    val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.HARDWARE; inScaled = false; inSampleSize = part }
+                    name to (id?.let { BitmapFactory.decodeResource(context.resources, it, options) } ?: black)
+                }
+            }.awaitAll().toMap()
+        }
+    }.also {
         // Two whole scenes at most: the one on the screen and the one before it.
         kept.keys.filter { it.first != null && it.second == 1 }.dropLast(2).forEach(kept::remove)
     }
 
     suspend fun into(shader: RuntimeShader, context: Context, scene: Scene?, part: Int) {
-        for ((name, bitmap) in load(context, scene, part)) shader.setInputShader(
+        for ((name, bitmap) in load(context, scene, part).await()) shader.setInputShader(
             name,
             BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
                 filterMode = BitmapShader.FILTER_MODE_LINEAR
@@ -72,6 +80,12 @@ private object SkyArt {
     private const val HIGH = 761f
 }
 
+/** Starts reading the pictures before there is a screen to draw them on. */
+fun warmSky(context: Context, scene: Scene) {
+    SkyArt.load(context, null, 1)
+    SkyArt.load(context, scene, 1)
+}
+
 /** Draws the scene at [quality] of the screen size into its own layer, then scales it up. */
 @Composable
 fun SkyView(state: SkyState, quality: Float, modifier: Modifier = Modifier, small: Boolean = false) {
@@ -82,11 +96,16 @@ fun SkyView(state: SkyState, quality: Float, modifier: Modifier = Modifier, smal
     val scene = Scene.of(state.spot)
     var shown by remember { mutableStateOf(scene) }
     LaunchedEffect(shader, scene) {
-        if (brush == null) SkyArt.into(shader, context.applicationContext, null, 1) else show.animateTo(0f, tween(180))
-        SkyArt.into(shader, context.applicationContext, scene, if (small) 2 else 1)
+        val app = context.applicationContext
+        val opening = brush == null
+        val part = if (small) 2 else 1
+        // The land loads while the old one fades, or while the clouds do.
+        SkyArt.load(app, scene, part)
+        if (opening) SkyArt.into(shader, app, null, 1) else show.animateTo(0f, tween(180))
+        SkyArt.into(shader, app, scene, part)
         shown = scene
         brush = ShaderBrush(shader)
-        show.animateTo(1f, tween(500))
+        show.animateTo(1f, tween(if (opening) 260 else 500))
     }
     Spacer(
         modifier

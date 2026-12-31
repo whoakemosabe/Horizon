@@ -7,6 +7,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import live.forza.horizon.data.Store
+import live.forza.horizon.sky.Scene
+import live.forza.horizon.sky.warmSky
 import live.forza.horizon.ui.Feel
 import live.forza.horizon.ui.HomeScreen
 import live.forza.horizon.ui.HorizonTheme
@@ -19,6 +22,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(clear, clear)
         window.isNavigationBarContrastEnforced = false
         Feel.start(this)
+        Store.get(this).spot?.let { warmSky(applicationContext, Scene.of(it)) }
         setContent { HorizonTheme { HomeScreen() } }
         if (savedInstanceState == null) onNewIntent(intent)
     }

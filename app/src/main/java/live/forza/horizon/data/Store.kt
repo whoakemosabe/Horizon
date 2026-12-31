@@ -16,11 +16,18 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import live.forza.horizon.BuildConfig
@@ -49,8 +56,13 @@ class Store private constructor(val context: Context) {
     private var warned = 0L
     private val messages = HashMap<String, JSONObject>()
     var index by mutableIntStateOf(0)
-    var loading by mutableStateOf(false)
-        private set
+    private var loads by mutableIntStateOf(0)
+    /** True while something is on its way that the screen waits for. */
+    val loading get() = loads > 0
+    private var busy = false
+    /** For work that goes on after the screen has its weather. */
+    private val own = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var finding: Job? = null
     var problem by mutableStateOf<String?>(null)
 
     val spot get() = spots.getOrNull(index.coerceIn(0, (spots.size - 1).coerceAtLeast(0)))
@@ -61,12 +73,30 @@ class Store private constructor(val context: Context) {
             val a = JSONArray(prefs.getString("spots", "[]"))
             for (i in 0 until a.length()) spots += Spot.of(a.getJSONObject(i))
         }
-        for (s in spots) runCatching {
-            val o = JSONObject(File(files, s.id).readText())
-            weather[s.id] = Weather.parse(o.getString("f"), o.optString("a").ifEmpty { null }, o.optDouble("k", 0.0).toFloat(), o.getLong("t"), o.optJSONObject("m")?.let(Measured::of))
-            File(files, "${s.id}.aurora").takeIf { it.exists() }?.let { aurora[s.id] = Aurora.parse(it.readText()) }
+        // Only what the first screen and the notification need. The other places follow a moment later.
+        for (s in setOfNotNull(spots.firstOrNull(), Notifier.spot(this))) read(s)?.let { put(s, it) }
+    }
+
+    private fun read(s: Spot): Pair<Weather, Aurora?>? = runCatching {
+        val o = JSONObject(File(files, s.id).readText())
+        Weather.parse(o.getString("f"), o.optString("a").ifEmpty { null }, o.optDouble("k", 0.0).toFloat(), o.getLong("t"), o.optJSONObject("m")?.let(Measured::of)) to
+            runCatching { File(files, "${s.id}.aurora").takeIf { it.exists() }?.let { Aurora.parse(it.readText()) } }.getOrNull()
+    }.getOrNull()
+
+    private fun put(s: Spot, found: Pair<Weather, Aurora?>) {
+        weather[s.id] = found.first
+        found.second?.let { aurora[s.id] = it }
+    }
+
+    private val reading = own.launch {
+        for (s in spots.toList()) if (weather[s.id] == null) {
+            val found = withContext(Dispatchers.IO) { read(s) } ?: continue
+            if (weather[s.id] == null && still(s)) put(s, found)
         }
     }
+
+    /** False when the place has moved since [s] was asked for. */
+    private fun still(s: Spot) = spots.firstOrNull { it.id == s.id }.let { it == null || it.lat == s.lat && it.lon == s.lon }
 
     init {
         runCatching {
@@ -112,13 +142,18 @@ class Store private constructor(val context: Context) {
     /** Android gives this only when the user picks "Allow all the time". */
     val canFollow get() = canLocate && context.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
 
-    /** Finds the phone, then gets the weather for every place that is older than [olderThan] minutes. */
+    /**
+     * Gets the weather for every place that is older than [olderThan] minutes. Finding the phone takes seconds, so the
+     * last known place gets its weather in the meantime. A new place comes in by itself, see [find].
+     */
     suspend fun refresh(olderThan: Int, locate: Boolean = true, only: Spot? = null) {
-        if (loading) return
-        loading = true
+        if (busy) return
+        busy = true
+        loads++
         problem = null
         try {
-            if (locate && canLocate) locate()
+            reading.join()
+            if (locate && canLocate && finding?.isActive != true) finding = own.launch { find() }
             val now = System.currentTimeMillis()
             coroutineScope {
                 launch { loadWarnings() }
@@ -128,19 +163,24 @@ class Store private constructor(val context: Context) {
                     if (old == null || now - old.fetched > olderThan * 60_000L) launch { load(s) }
                 }
             }
+            // In the background there is no later, and without a place there is nothing to show.
+            if (locate && (only != null || spots.none { it.isHere })) finding?.join()
         } finally {
-            loading = false
+            loads--
+            busy = false
             Notifier.show(this)
         }
     }
 
     /** Tonight's aurora. The place is rounded to about a kilometer, which is more than it needs. */
-    private suspend fun loadAurora(s: Spot) {
+    private suspend fun loadAurora(s: Spot, ready: Job) {
         try {
-            aurora[s.id] = withContext(Dispatchers.IO) {
-                val json = get("$AURORA?lat=${"%.2f".format(Locale.ROOT, s.lat)}&lon=${"%.2f".format(Locale.ROOT, s.lon)}", wait = 6_000)
-                Aurora.parse(json).also { File(files, "${s.id}.aurora").writeText(json) }
-            }
+            val json = withContext(Dispatchers.IO) { get("$AURORA?lat=${"%.2f".format(Locale.ROOT, s.lat)}&lon=${"%.2f".format(Locale.ROOT, s.lon)}", wait = 6_000) }
+            val found = withContext(Dispatchers.IO) { Aurora.parse(json) }
+            ready.join()
+            if (!still(s)) return
+            aurora[s.id] = found
+            withContext(Dispatchers.IO) { File(files, "${s.id}.aurora").writeText(json) }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -148,38 +188,80 @@ class Store private constructor(val context: Context) {
         }
     }
 
-    private suspend fun load(s: Spot) = coroutineScope {
-        if (Warning.near(s)) launch { loadAurora(s) }
-        loadWeather(s)
+    /** [arrive] runs once, just before the first answer shows, or when there is none. */
+    private suspend fun load(s: Spot, arrive: () -> Unit = {}) = coroutineScope {
+        val ready = Job()
+        if (Warning.near(s)) launch { loadAurora(s, ready) }
+        // A place that is not new does not wait.
+        if (known(s)) ready.complete()
+        loadWeather(s) { arrive(); ready.complete() }
     }
 
-    private suspend fun loadWeather(s: Spot) {
+    private fun known(s: Spot) = spots.any { it.id == s.id && it.lat == s.lat && it.lon == s.lon }
+
+    private suspend fun loadWeather(s: Spot, arrive: () -> Unit) {
+        var first = true
+        fun come() { if (first) { first = false; arrive() } }
         try {
-            val w = withContext(Dispatchers.IO) {
-                coroutineScope {
-                    val at = "latitude=${s.lat}&longitude=${s.lon}&timezone=auto"
-                    val f = async { get("$FORECAST&$at") }
-                    val a = async { runCatching { get("https://air-quality-api.open-meteo.com/v1/air-quality?current=european_aqi&hourly=european_aqi&forecast_days=5&timeformat=unixtime&$at") }.getOrNull() }
-                    val k = async { runCatching { kp(get("https://services.swpc.noaa.gov/json/planetary_k_index_1m.json")) }.getOrDefault(0f) }
-                    val t = System.currentTimeMillis()
-                    val m = runCatching { measure(s, JSONObject(f.await()).optDouble("elevation", 0.0)) }.getOrNull()
-                    val out = Weather.parse(f.await(), a.await(), k.await(), t, m)
-                    File(files, s.id).writeText(
-                        JSONObject().put("f", f.await()).put("a", a.await() ?: "").put("k", k.await().toDouble()).put("t", t).putOpt("m", m?.json()).toString(),
-                    )
-                    out
+            // What was here before fills the gaps until the slower answers come.
+            val known = known(s)
+            val old = if (known) withContext(Dispatchers.IO) { runCatching { JSONObject(File(files, s.id).readText()) }.getOrNull() } else null
+            val young = old?.takeIf { System.currentTimeMillis() - it.optLong("t") < 3 * 3600_000L }
+            val seen = old?.optJSONObject("m")?.takeIf { System.currentTimeMillis() / 1000.0 - it.optDouble("time", 0.0) < 40 * 60 }
+            coroutineScope {
+                val at = "latitude=${s.lat}&longitude=${s.lon}&timezone=auto"
+                val f = async(Dispatchers.IO) { get("$FORECAST&$at") }
+                val a = async(Dispatchers.IO) { runCatching { get("https://air-quality-api.open-meteo.com/v1/air-quality?current=european_aqi&hourly=european_aqi&forecast_days=5&timeformat=unixtime&$at") }.getOrNull() }
+                val k = async(Dispatchers.IO) { kp() }
+                val m = async(Dispatchers.IO) {
+                    runCatching { measure(s) { JSONObject(old?.optString("f")?.ifEmpty { null } ?: f.await()).optDouble("elevation", 0.0) } }.getOrNull()
                 }
+                f.await()
+                val t = System.currentTimeMillis()
+                suspend fun show(air: String?, kp: Float?, seenNow: Measured?) {
+                    val airs = air ?: young?.optString("a")?.ifEmpty { null }
+                    val kps = kp ?: young?.optDouble("k", 0.0)?.toFloat() ?: 0f
+                    val measured = seenNow ?: seen?.let { runCatching { Measured.of(it) }.getOrNull() }
+                    val w = withContext(Dispatchers.IO) { Weather.parse(f.await(), airs, kps, t, measured) }
+                    come()
+                    if (!still(s)) return
+                    weather[s.id] = w
+                    withContext(Dispatchers.IO) {
+                        File(files, s.id).writeText(JSONObject().put("f", f.await()).put("a", airs ?: "").put("k", kps.toDouble()).put("t", t).putOpt("m", measured?.json()).toString())
+                    }
+                }
+                // Most of the time all is there at once. A slow source does not hold up the forecast.
+                val rest = listOf(a, k, m)
+                if (withTimeoutOrNull(500) { rest.joinAll() } == null) show(a.now(), k.now(), m.now())
+                show(a.await(), k.await(), m.await())
             }
-            weather[s.id] = w
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
+            come()
             problem = if (weather[s.id] == null) "Could not get the weather. Check your connection." else "Could not update. This is the last forecast."
         }
     }
 
+    /** The answer, or null when it is not there yet. */
+    private suspend fun <T> Deferred<T?>.now(): T? = if (isCompleted) await() else null
+
+    private val kpLock = Mutex()
+    private var kpAsked = 0L
+    private var kpLast: Float? = null
+
+    /** How strong the aurora is now. It is the same for the whole planet, so one answer serves every place. */
+    private suspend fun kp(): Float? = kpLock.withLock {
+        val now = System.currentTimeMillis()
+        if (now - kpAsked > if (kpLast == null) 60_000L else 4 * 60_000L) {
+            kpLast = runCatching { kp(get("https://services.swpc.noaa.gov/json/planetary_k_index_1m.json")) }.getOrNull()
+            kpAsked = System.currentTimeMillis()
+        }
+        kpLast
+    }
+
     /** What the best station near a place reads now. Only Iceland has them here. */
-    private fun measure(s: Spot, ground: Double): Measured? {
+    private suspend fun measure(s: Spot, ground: suspend () -> Double): Measured? {
         if (!Warning.near(s)) return null
         val file = File(files, STATIONS)
         // Stations come and go slowly, so the list is good for two weeks.
@@ -188,7 +270,7 @@ class Store private constructor(val context: Context) {
             if (list != null) file.writeText(list)
         }
         if (!file.exists()) return null
-        val best = Station.near(Station.list(file.readText()), s, ground)
+        val best = Station.near(Station.list(file.readText()), s, ground())
         if (best.isEmpty()) return null
         return Station.read(get("$STATION/observations/aws/10min/latest?" + best.joinToString("&") { "station_id=${it.id}" }), best, System.currentTimeMillis() / 1000.0)
     }
@@ -198,7 +280,8 @@ class Store private constructor(val context: Context) {
         return a.getJSONObject(a.length() - 1).let { it.optDouble("estimated_kp", it.optDouble("kp_index", 0.0)) }.toFloat()
     }
 
-    private suspend fun locate() {
+    /** Finds the phone. When it has moved, the new place takes over together with its weather. */
+    private suspend fun find() {
         val l = position()
         if (l == null) {
             if (spots.none { it.isHere }) problem = "Could not find your location. Turn on location, or add a city."
@@ -207,11 +290,28 @@ class Store private constructor(val context: Context) {
         val old = spots.firstOrNull { it.isHere }
         val moved = old == null || FloatArray(1).also { Location.distanceBetween(old.lat, old.lon, l.latitude, l.longitude, it) }[0] > 2000
         if (!moved && old?.name != "My location") return
-        val here = Spot(Spot.HERE, placeName(l) ?: "My location", l.latitude, l.longitude, scene = old?.scene, high = if (l.hasAltitude()) l.altitude.toFloat() else 0f)
-        if (old == null) spots.add(0, here) else spots[spots.indexOf(old)] = here
-        if (moved) { File(files, Spot.HERE).delete(); File(files, "${Spot.HERE}.aurora").delete(); aurora.remove(Spot.HERE) }
-        if (moved && old != null) weather.remove(Spot.HERE)
-        save()
+        val name = placeName(l) ?: "My location"
+        if (!moved) {
+            val at = spots.indexOfFirst { it.isHere }
+            if (at >= 0) { spots[at] = spots[at].copy(name = name); save() }
+            return
+        }
+        val here = Spot(Spot.HERE, name, l.latitude, l.longitude, high = if (l.hasAltitude()) l.altitude.toFloat() else 0f)
+        fun settle() {
+            val at = spots.indexOfFirst { it.isHere }
+            if (at < 0) spots.add(0, here) else spots[at] = here.copy(scene = spots[at].scene)
+            File(files, Spot.HERE).delete(); File(files, "${Spot.HERE}.aurora").delete()
+            aurora.remove(Spot.HERE); weather.remove(Spot.HERE)
+            save()
+        }
+        if (old == null) settle()
+        loads++
+        try {
+            load(here) { if (old != null) settle() }
+        } finally {
+            loads--
+            Notifier.show(this)
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -307,11 +407,13 @@ class Store private constructor(val context: Context) {
         c.connectTimeout = minOf(wait, 10_000)
         c.readTimeout = wait
         c.setRequestProperty("User-Agent", "Horizon/${BuildConfig.VERSION_NAME}")
+        // Read to the end and not disconnected: the next city uses the same connection.
         try {
             if (c.responseCode != 200) throw IOException("HTTP ${c.responseCode}")
             return c.inputStream.bufferedReader().use { it.readText() }
-        } finally {
+        } catch (e: IOException) {
             c.disconnect()
+            throw e
         }
     }
 

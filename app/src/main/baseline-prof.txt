@@ -1,0 +1,8 @@
+# Code that Android prepares ahead of time, so the first minutes after an update run at full speed.
+# The libraries bring their own lists. The glass has none, so it is here too.
+HSPLlive/forza/horizon/**->**(**)**
+Llive/forza/horizon/**;
+HSPLcom/kyant/**->**(**)**
+Lcom/kyant/**;
+HSPLkotlinx/coroutines/**->**(**)**
+Lkotlinx/coroutines/**;
