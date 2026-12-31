@@ -130,11 +130,12 @@ class SkyState(spot: Spot, weather: Weather) {
     /** Goes straight to how it looks now, for a picture that stands still. */
     fun settle() = apply { step(30f, 0f, calm = true) }
 
-    fun apply(shader: RuntimeShader, w: Float, h: Float) {
+    fun apply(shader: RuntimeShader, w: Float, h: Float, scene: Scene) {
         val d = (height - .005f) / .085f
         fun set(name: String, v: Float) = shader.setFloatUniform(name, v)
         shader.setFloatUniform("R", w, h)
         set("T", clock); set("E", height); set("sx", sunX); set("HZ", shore)
+        set("lit", if (scene.lamp != null) 1f else 0f); set("dry", if (scene == Scene.Desert) 1f else 0f)
         set("cl", cloud); set("fo", fog); set("au", aurora); set("fl", flash)
         set("dark", (rain * .55f + storm * .5f).coerceIn(0f, 1f)); set("wet", rain.coerceIn(0f, 1f))
         set("sn", white.coerceAtLeast(snow * .9f).coerceIn(0f, 1f))

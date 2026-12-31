@@ -1,8 +1,10 @@
 package live.forza.horizon.ui
 
 import android.Manifest
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,10 +49,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -74,6 +79,7 @@ import live.forza.horizon.data.Weather
 import live.forza.horizon.data.clock
 import live.forza.horizon.data.codeLabel
 import live.forza.horizon.data.degrees
+import live.forza.horizon.sky.Scene
 import live.forza.horizon.sky.SkyState
 import live.forza.horizon.sky.SkyView
 
@@ -87,6 +93,7 @@ fun CitiesPanel(store: Store, scope: CoroutineScope, onPick: (Int) -> Unit, onCl
     var removed by remember { mutableStateOf<Pair<Spot, Int>?>(null) }
     var editing by remember { mutableStateOf(false) }
     var held by remember { mutableStateOf<String?>(null) }
+    var dressing by remember { mutableStateOf<String?>(null) }
     var shift by remember { mutableFloatStateOf(0f) }
     val step = with(LocalDensity.current) { 102.dp.toPx() } // a row and the gap
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
@@ -115,9 +122,13 @@ fun CitiesPanel(store: Store, scope: CoroutineScope, onPick: (Int) -> Unit, onCl
             Modifier.fillMaxHeight(.86f).imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 20.dp),
             Arrangement.spacedBy(8.dp),
         ) {
+            store.spots.firstOrNull { it.id == dressing }?.let { s ->
+                Scenes(s, { store.dress(s, it) }) { dressing = null }
+                return@Column
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Cities", Modifier.weight(1f), fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
-                if (store.spots.any { !it.isHere } && found == null) Text(
+                if (store.spots.isNotEmpty() && found == null) Text(
                     if (editing) "Done" else "Edit",
                     Modifier.clip(RoundedRectangle(24.dp)).clickable(role = Role.Button) { Feel.tap(); editing = !editing }.padding(18.dp, 13.dp),
                     fontWeight = FontWeight.SemiBold,
@@ -194,7 +205,7 @@ fun CitiesPanel(store: Store, scope: CoroutineScope, onPick: (Int) -> Unit, onCl
                                         }
                                     }
                                 },
-                                { onPick(i); onClose() }, { removed = s to i; store.remove(s) },
+                                { onPick(i); onClose() }, { dressing = s.id }, { removed = s to i; store.remove(s) },
                             )
                         }
                     }
@@ -211,7 +222,7 @@ fun CitiesPanel(store: Store, scope: CoroutineScope, onPick: (Int) -> Unit, onCl
 }
 
 @Composable
-private fun CityRow(s: Spot, w: Weather?, warning: Warning?, on: Boolean, editing: Boolean, modifier: Modifier, handle: Modifier, pick: () -> Unit, remove: () -> Unit) {
+private fun CityRow(s: Spot, w: Weather?, warning: Warning?, on: Boolean, editing: Boolean, modifier: Modifier, handle: Modifier, pick: () -> Unit, dress: () -> Unit, remove: () -> Unit) {
     val now = remember(w) { System.currentTimeMillis() / 1000.0 }
     val height = Sun.height(s, now)
     val wet = w != null && Sky.of(w.code) !in listOf(Sky.Clear, Sky.Cloudy)
@@ -227,12 +238,12 @@ private fun CityRow(s: Spot, w: Weather?, warning: Warning?, on: Boolean, editin
             .then(if (on) Modifier.border(2.dp, Color.White, shape) else Modifier)
             .clickable(enabled = !editing, role = Role.Button, onClick = pick),
     ) {
-        // The same scene as on the first page, drawn once. The row is a window on the top of the mountain.
+        // The same scene as on the first page, drawn once. The row is a window on the top of the land.
         if (w != null) {
             val scene = remember(s, w) { SkyState(s, w).settle() }
             val high = maxWidth * 2.2f
             Box(Modifier.matchParentSize().wrapContentHeight(Alignment.Top, unbounded = true)) {
-                SkyView(scene, .6f, Modifier.fillMaxWidth().offset(y = high * -.205f).height(high))
+                SkyView(scene, .6f, Modifier.fillMaxWidth().offset(y = -high * (.378f - Scene.of(s).peak / 3313f).coerceIn(.2f, .297f)).height(high), small = true)
             }
             Box(Modifier.matchParentSize().background(Brush.horizontalGradient(listOf(Color(0xA80A1428), Color(0x380A1428), Color(0x700A1428)))))
         }
@@ -256,10 +267,48 @@ private fun CityRow(s: Spot, w: Weather?, warning: Warning?, on: Boolean, editin
                 val today = w.days.first()
                 Text("${degrees(today.high)} / ${degrees(today.low)}", fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
+            if (editing) Box(Modifier.size(48.dp).clickable(role = Role.Button) { Feel.tap(); dress() }, Alignment.Center) {
+                Icon(Icons.Mountains, "Scene for ${s.name}", Modifier.size(22.dp))
+            }
             if (editing && !s.isHere) Box(Modifier.size(48.dp).clickable(role = Role.Button, onClick = remove), Alignment.Center) {
                 Icon(Icons.Plus, "Remove ${s.name}", Modifier.size(18.dp).rotate(45f), tint = Color.White)
             }
             if (editing) Box(handle.size(48.dp), Alignment.Center) { Icon(Icons.DotsSixVertical, "Move ${s.name}", Modifier.size(24.dp)) }
         }
+    }
+}
+
+/** Every scene as a small picture. The first one is the choice that the app makes by itself. */
+@Composable
+private fun Scenes(s: Spot, choose: (String?) -> Unit, done: () -> Unit) {
+    BackHandler(onBack = done)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Scene", fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+            Text(s.name, color = Soft, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Text(
+            "Done", Modifier.clip(RoundedRectangle(24.dp)).clickable(role = Role.Button) { Feel.tap(); done() }.padding(18.dp, 13.dp),
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+    val own = Scene.at(s)
+    for (pair in (listOf<Scene?>(null) + Scene.entries).chunked(2)) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+        for (scene in pair) {
+            val on = s.scene == scene?.name
+            val shape = RoundedRectangle(20.dp)
+            Box(
+                Modifier.weight(1f).height(104.dp).clip(shape).then(if (on) Modifier.border(2.dp, Color.White, shape) else Modifier)
+                    .semantics { selected = on }.clickable(role = Role.RadioButton) { Feel.tap(); choose(scene?.name) },
+            ) {
+                Image(painterResource((scene ?: own).small), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color(0x000A1428), Color(0x000A1428), Color(0xB80A1428)))))
+                Text(
+                    if (scene == null) "Automatic" else scene.label, Modifier.align(Alignment.BottomStart).padding(12.dp, 9.dp),
+                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (pair.size == 1) Box(Modifier.weight(1f))
     }
 }

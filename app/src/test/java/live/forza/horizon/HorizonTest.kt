@@ -1,5 +1,6 @@
 package live.forza.horizon
 
+import live.forza.horizon.sky.Scene
 import live.forza.horizon.data.Aurora
 import live.forza.horizon.data.Card
 import live.forza.horizon.data.Level
@@ -31,6 +32,7 @@ import live.forza.horizon.ui.MapTime
 import live.forza.horizon.ui.metrics
 import live.forza.horizon.ui.opens
 import live.forza.horizon.update.Updater
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -180,6 +182,26 @@ class HorizonTest {
         assertFalse(w.covers(Spot("1", "Akureyri", 65.68, -18.09)))
         assertTrue("just off the edge", w.covers(Spot("2", "Shore", 63.78, -22.0)))
         assertFalse(w.covers(Spot("3", "Sea", 63.7, -22.0)))
+    }
+
+    @Test fun `every place gets the scene that fits`() {
+        fun at(lat: Double, lon: Double, high: Float = 100f, people: Int = 5000, scene: String? = null) = Scene.of(Spot("1", "", lat, lon, scene = scene, high = high, people = people))
+        assertEquals(Scene.Reykjanes, at(63.97, -22.52))
+        assertEquals(Scene.Reykjavik, at(64.15, -21.94, people = 118_000))
+        assertEquals(Scene.Akureyri, at(65.68, -18.09))
+        assertEquals(Scene.Vik, at(63.42, -19.01))
+        assertEquals(Scene.Hofn, at(64.25, -15.21))
+        assertEquals(Scene.Herdubreid, at(64.75, -17.5))
+        assertEquals(Scene.City, at(40.71, -74.0, people = 8_000_000))
+        assertEquals(Scene.Desert, at(24.5, 25.0))
+        assertEquals(Scene.Mountain, at(46.8, 9.8, high = 1560f))
+        assertEquals(Scene.Coast, at(50.1, -5.5, high = 12f))
+        assertEquals(Scene.Hills, at(48.0, 8.0, high = 280f))
+        assertEquals("the choice of the user comes first", Scene.City, at(63.97, -22.52, scene = "City"))
+        assertEquals("a choice that is gone", Scene.Reykjanes, at(63.97, -22.52, scene = "Gone"))
+        val s = Spot("1", "A", 1.0, 2.0, "B", "City", 3f, 4)
+        assertEquals(s, Spot.of(JSONObject(s.json().toString())))
+        assertEquals(Spot("1", "A", 1.0, 2.0, "B"), Spot.of(JSONObject("""{"id":"1","name":"A","lat":1,"lon":2,"region":"B"}""")))
     }
 
     @Test fun `hours of a day`() {

@@ -409,6 +409,18 @@ private fun SourcesPage() {
         Link("Ljós aurora forecast", "") { browse("https://ljos.forza.live/") }
         Link("NOAA space weather", "Public domain") { browse("https://www.swpc.noaa.gov/") }
     }
+    Section("Scenes") {
+        Link("Land shapes, Copernicus DEM", "ESA") { browse("https://doi.org/10.5270/ESA-c5d3d65") }
+        Text(
+            "\u00A9 DLR e.V. 2010-2014 and \u00A9 Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved",
+            Modifier.padding(bottom = 14.dp), color = Soft, fontSize = 13.sp, lineHeight = 18.sp,
+        )
+        Link("Land colors, ESA WorldCover 2021", "CC BY 4.0") { browse("https://esa-worldcover.org/") }
+        Text(
+            "\u00A9 ESA WorldCover project 2021. Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium. Changed for the scenes.",
+            Modifier.padding(bottom = 14.dp), color = Soft, fontSize = 13.sp, lineHeight = 18.sp,
+        )
+    }
     Section("Made with") {
         for ((name, file) in listOf(
             "Backdrop by Kyant" to "Backdrop-Apache-2.0.txt", "Phosphor Icons" to "Phosphor-MIT.txt",

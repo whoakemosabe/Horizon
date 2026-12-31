@@ -207,7 +207,7 @@ class Store private constructor(val context: Context) {
         val old = spots.firstOrNull { it.isHere }
         val moved = old == null || FloatArray(1).also { Location.distanceBetween(old.lat, old.lon, l.latitude, l.longitude, it) }[0] > 2000
         if (!moved && old?.name != "My location") return
-        val here = Spot(Spot.HERE, placeName(l) ?: "My location", l.latitude, l.longitude)
+        val here = Spot(Spot.HERE, placeName(l) ?: "My location", l.latitude, l.longitude, scene = old?.scene, high = if (l.hasAltitude()) l.altitude.toFloat() else 0f)
         if (old == null) spots.add(0, here) else spots[spots.indexOf(old)] = here
         if (moved) { File(files, Spot.HERE).delete(); File(files, "${Spot.HERE}.aurora").delete(); aurora.remove(Spot.HERE) }
         if (moved && old != null) weather.remove(Spot.HERE)
@@ -258,6 +258,7 @@ class Store private constructor(val context: Context) {
             Spot(
                 it.getLong("id").toString(), it.getString("name"), it.getDouble("latitude"), it.getDouble("longitude"),
                 listOf(it.optString("admin1"), it.optString("country")).filter(String::isNotEmpty).distinct().joinToString(", "),
+                high = it.optDouble("elevation", 0.0).toFloat(), people = it.optInt("population"),
             )
         }
     }
@@ -284,6 +285,14 @@ class Store private constructor(val context: Context) {
         val shown = spot
         spots.add(to, spots.removeAt(from))
         index = spots.indexOf(shown).coerceAtLeast(0)
+        save()
+    }
+
+    /** The scene behind the weather of a place. Null: the one that fits the location. */
+    fun dress(s: Spot, scene: String?) {
+        val at = spots.indexOfFirst { it.id == s.id }
+        if (at < 0) return
+        spots[at] = spots[at].copy(scene = scene)
         save()
     }
 

@@ -91,14 +91,18 @@ fun codeIcon(code: Int, night: Boolean): Int = when (code) {
 class Event(val text: String, val icon: Int, val from: Double)
 
 /** A saved place. The first one, "here", follows the phone. */
-data class Spot(val id: String, val name: String, val lat: Double, val lon: Double, val region: String = "") {
+data class Spot(val id: String, val name: String, val lat: Double, val lon: Double, val region: String = "",
+    /** The scene that the user chose, the height above the sea and the people who live there. */
+    val scene: String? = null, val high: Float = 0f, val people: Int = 0) {
     val isHere get() = id == HERE
 
     fun json(): JSONObject = JSONObject().put("id", id).put("name", name).put("lat", lat).put("lon", lon).put("region", region)
+        .put("scene", scene).put("high", high.toDouble()).put("people", people)
 
     companion object {
         const val HERE = "here"
-        fun of(o: JSONObject) = Spot(o.getString("id"), o.getString("name"), o.getDouble("lat"), o.getDouble("lon"), o.optString("region"))
+        fun of(o: JSONObject) = Spot(o.getString("id"), o.getString("name"), o.getDouble("lat"), o.getDouble("lon"), o.optString("region"),
+            o.optString("scene").ifEmpty { null }, o.optDouble("high", 0.0).toFloat(), o.optInt("people"))
     }
 }
 

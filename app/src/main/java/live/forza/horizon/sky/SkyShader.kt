@@ -3,19 +3,20 @@ package live.forza.horizon.sky
 import org.intellij.lang.annotations.Language
 
 /**
- * Puts the scene together. The mountain, clouds and moon are pictures (see SkyArt); this lights
+ * Puts the scene together. The land, clouds and moon are pictures (see Scene and SkyArt); this lights
  * them, and adds the sky, stars, aurora, water, fog and the drops on the glass.
  *
  * E   sun height (-0.5 night .. 0.75 noon), sx sun position left to right
  * cl  cloud, dark heavy cloud, fo fog, au aurora, sn snow on the ground, wet rain, fl lightning
  * day, dusk  from E, worked out on the CPU
+ * lit  lights in windows and streets, dry  sand in place of water
  * HZ  the shoreline, as a part of the height from the top
  */
 @Language("AGSL")
 const val SKY_AGSL = """
-uniform shader land,info,litL,litR,cl0,cl1,cl2,moon;
+uniform shader land,info,litL,litR,lamp,cl0,cl1,cl2,moon;
 uniform float2 R;
-uniform float T,E,sx,cl,dark,fo,au,fl,sn,day,dusk,phase,scroll,drift,wet,HZ;
+uniform float T,E,sx,cl,dark,fo,au,fl,sn,day,dusk,phase,scroll,drift,wet,HZ,lit,dry;
 uniform float2 tilt;
 uniform float3 mo;              // moon: x, y, how much of it is up
 const float2 LS=float2(1656.,761.), CS=float2(2560.,1024.);
@@ -122,7 +123,24 @@ float3 ground(float3 c,float2 px,float x,float2 su,float below){
  float3 g=al*lt;
  float3 hz=mix(hor(),grey(),cover()*.75)*.80;float d=I.g;
  g=mix(g,hz,(1.-exp(-d*mix(.42,.55,cover())))*mix(.55,.34,dusk)+fo*(1.-exp(-d*3.2))*.80);
+ // windows and street lamps, stronger through less fog
+ if(lit>.5){float3 w=lamp.eval(uv).rgb;g+=w*w*.85*max(smoothstep(.05,-.12,E),cover()*dark*.35)*(1.-fo*.45);}
  return mix(c,g,I.b);}
+// sand in place of water
+float3 sand(float x,float q,float2 su){
+ float per=1./(q+.045);float2 p=float2(x*per*.55,per*.42);
+ float big=ns(p*float2(1.1,2.2)+4.)*.6+ns(p*float2(2.7,5.)+9.)*.4;
+ float rp=sin(p.y*58.+p.x*5.+big*7.+ns(p*float2(6.,9.))*3.)*smoothstep(.05,.30,q)*smoothstep(.25,.7,big);
+ float gr=ns(p*float2(170.,210.))-.5;
+ float3 al=float3(.50,.335,.182)*(1.+.16*(big-.5)+.10*gr);
+ al=mix(al*mix(1.,.55,wet),float3(.80,.84,.90),smoothstep(.12,.62,sn*(.75+.5*big)));
+ float up=smoothstep(-.035,.05,E),open=1.-cover()*.93,h=mix(.34,.60,smoothstep(.0,.40,E));
+ float3 amb=mix(mix(float3(.012,.017,.030),float3(.09,.09,.15),smoothstep(-.25,-.03,E)),float3(.34,.42,.56),day)+cover()*day*float3(.10,.09,.05);
+ float nt=1.-smoothstep(-.22,-.02,E);
+ float3 lt=sunCol()*up*open*h*max(0.,1.+(big-.5)*mix(.8,.30,smoothstep(.0,.4,E))+rp*mix(.30,.10,smoothstep(.0,.4,E)))*1.5+amb*(.78+rp*.03)*mix(1.,.75,dark);
+ lt+=float3(.060,.078,.115)*nt*open*mo.z*(.25+.75*(1.-abs(phase*2.-1.)))*.8+float3(.006,.066,.034)*au*nt*open*.6+fl*float3(.14,.17,.28)*.8;
+ float3 hz=mix(hor(),grey(),cover()*.75)*.80;
+ return mix(al*lt,hz,.12+fo*.55*exp(-q*3.));}
 // xy: where to look instead, z: light on the rim
 float3 drops(float2 p,float g,float t,float amount){
  float2 q=p*float2(g,g*.40);float col=floor(q.x);
@@ -140,10 +158,12 @@ half4 main(float2 at){
   float3 k=abs(a.x)+abs(a.y)>0.?a:b;px+=k.xy*R.y*2.2;rim=k.z;}
  float x=(px.x-R.x*.5)/R.y,y=HZ-px.y/R.y+scroll*.05;
  float2 su=float2(sx,E*.40+.140*smoothstep(-.02,.07,E));
- bool w=y<0.;float3 c;
+ bool w=y<dry*.007;float3 c;
  if(!w){
   c=sky(x,y,su,0.);c=discs(c,x,y,su);c=withClouds(c,x,y,su);
   c=ground(c,px-float2(0.,scroll*.05*R.y),x,su,0.);
+}else if(dry>.5){
+  c=sand(x,.007-y,su);c=ground(c,px-float2(0.,scroll*.05*R.y),x,su,0.);
  }else{
   float q=-y;float per=1./(q+.018);
   float2 wp=float2(x*per*.55,per*.42);

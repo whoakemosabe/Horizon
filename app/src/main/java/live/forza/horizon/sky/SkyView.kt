@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.hardware.Sensor
@@ -37,32 +38,53 @@ import live.forza.horizon.R
 import live.forza.horizon.data.Prefs
 import kotlin.math.roundToInt
 
-/** The pictures the shader lights. Loaded once, in the graphics memory only. */
+/** The pictures the shader lights, in the graphics memory only. Clouds and moon stay; of the scenes only the last ones used. */
 private object SkyArt {
-    private val files = mapOf(
-        "land" to R.drawable.art_land, "info" to R.drawable.art_info, "litL" to R.drawable.art_left, "litR" to R.drawable.art_right,
-        "cl0" to R.drawable.art_cloud0, "cl1" to R.drawable.art_cloud1, "cl2" to R.drawable.art_cloud2, "moon" to R.drawable.art_moon,
-    )
-    private var loaded: Map<String, Bitmap>? = null
+    private val sky = mapOf("cl0" to R.drawable.art_cloud0, "cl1" to R.drawable.art_cloud1, "cl2" to R.drawable.art_cloud2, "moon" to R.drawable.art_moon)
+    private val kept = object : LinkedHashMap<Pair<Scene?, Int>, Map<String, Bitmap>>(16, .75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<Pair<Scene?, Int>, Map<String, Bitmap>>) = size > 10
+    }
+    private val black by lazy { Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.BLACK) } }
 
-    suspend fun load(context: Context): Map<String, Bitmap> = loaded ?: withContext(Dispatchers.IO) {
-        val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.HARDWARE; inScaled = false }
-        files.map { (name, id) -> async { name to BitmapFactory.decodeResource(context.resources, id, options) } }.awaitAll().toMap()
-    }.also { loaded = it }
+    /** [part]: 1 for the whole size, 2 for half of it in both directions. */
+    private suspend fun load(context: Context, scene: Scene?, part: Int): Map<String, Bitmap> = kept[scene to part] ?: withContext(Dispatchers.IO) {
+        val options = { BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.HARDWARE; inScaled = false; inSampleSize = part } }
+        val files = if (scene == null) sky else mapOf("land" to scene.land, "info" to scene.info, "litL" to scene.left, "litR" to scene.right, "lamp" to scene.lamp)
+        files.map { (name, id) -> async { name to (id?.let { BitmapFactory.decodeResource(context.resources, it, options()) } ?: black) } }.awaitAll().toMap()
+    }.also { found ->
+        kept[scene to part] = found
+        // Two whole scenes at most: the one on the screen and the one before it.
+        kept.keys.filter { it.first != null && it.second == 1 }.dropLast(2).forEach(kept::remove)
+    }
+
+    suspend fun into(shader: RuntimeShader, context: Context, scene: Scene?, part: Int) {
+        for ((name, bitmap) in load(context, scene, part)) shader.setInputShader(
+            name,
+            BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+                filterMode = BitmapShader.FILTER_MODE_LINEAR
+                // The shader counts in pixels of the whole picture.
+                if (part > 1 && bitmap.width > 1) setLocalMatrix(Matrix().apply { setScale(WIDE / bitmap.width, HIGH / bitmap.height) })
+            },
+        )
+    }
+
+    private const val WIDE = 1656f
+    private const val HIGH = 761f
 }
 
 /** Draws the scene at [quality] of the screen size into its own layer, then scales it up. */
 @Composable
-fun SkyView(state: SkyState, quality: Float, modifier: Modifier = Modifier) {
+fun SkyView(state: SkyState, quality: Float, modifier: Modifier = Modifier, small: Boolean = false) {
     val context = LocalContext.current
     var brush by remember { mutableStateOf<ShaderBrush?>(null) }
     val shader = remember { RuntimeShader(SKY_AGSL) }
     val show = remember { Animatable(0f) }
-    LaunchedEffect(shader) {
-        for ((name, bitmap) in SkyArt.load(context.applicationContext)) shader.setInputShader(
-            name,
-            BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { filterMode = BitmapShader.FILTER_MODE_LINEAR },
-        )
+    val scene = Scene.of(state.spot)
+    var shown by remember { mutableStateOf(scene) }
+    LaunchedEffect(shader, scene) {
+        if (brush == null) SkyArt.into(shader, context.applicationContext, null, 1) else show.animateTo(0f, tween(180))
+        SkyArt.into(shader, context.applicationContext, scene, if (small) 2 else 1)
+        shown = scene
         brush = ShaderBrush(shader)
         show.animateTo(1f, tween(500))
     }
@@ -86,7 +108,7 @@ fun SkyView(state: SkyState, quality: Float, modifier: Modifier = Modifier) {
             .drawBehind {
                 state.tick
                 brush?.let {
-                    state.apply(shader, size.width, size.height)
+                    state.apply(shader, size.width, size.height, shown)
                     drawRect(it, alpha = show.value)
                 }
             },
