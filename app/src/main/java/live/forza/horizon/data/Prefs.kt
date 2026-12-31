@@ -121,6 +121,12 @@ fun degrees(t: Float): String {
     return (if (r < 0) MINUS else "") + abs(r) + "°"
 }
 
+/** With one decimal, for a finger that moves along the hours: a mild day changes less than a degree in an hour. */
+fun fineDegrees(t: Float): String {
+    val r = ((if (Prefs.temp == TempUnit.F) t * 1.8f + 32 else t) * 10).roundToInt()
+    return (if (r < 0) MINUS else "") + abs(r) / 10 + "." + abs(r) % 10 + "°"
+}
+
 /** The same number that [degrees] shows, for comparing two temperatures. */
 fun shown(t: Float): Int = (if (Prefs.temp == TempUnit.F) t * 1.8f + 32 else t).roundToInt()
 

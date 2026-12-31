@@ -105,6 +105,7 @@ import live.forza.horizon.data.Sun
 import live.forza.horizon.data.clock
 import live.forza.horizon.data.codeLabel
 import live.forza.horizon.data.degrees
+import live.forza.horizon.data.fineDegrees
 import live.forza.horizon.data.lead
 import live.forza.horizon.data.leading
 import live.forza.horizon.notify.Notifier
@@ -481,7 +482,10 @@ private fun Hero(state: SkyState, progress: () -> Float, scroll: () -> Float, pu
         },
     )
     var width by remember { mutableStateOf(0) }
-    val temp by remember(state) { derivedStateOf { degrees(state.weather.tempAt(state.time, state.now)) } }
+    val dragging by remember(state) { derivedStateOf { state.ahead > .08f } }
+    val temp by remember(state) {
+        derivedStateOf { state.weather.tempAt(state.time, state.now).let { if (dragging) fineDegrees(it) else degrees(it) } }
+    }
     val dp = LocalDensity.current.density
 
     Text(
@@ -528,11 +532,20 @@ private fun Hero(state: SkyState, progress: () -> Float, scroll: () -> Float, pu
         },
         fontSize = 20.sp, fontWeight = FontWeight.Medium, style = glow,
     )
-    val today = state.weather.days.first()
-    for ((i, line) in listOf(
-        "Feels like ${degrees(state.weather.feels)}",
-        "High ${degrees(today.high)}   Low ${degrees(today.low)}",
-    ).plus(listOfNotNull(state.weather.measured?.let { "Measured ${clock(it.time, state.weather.offset)}, ${it.name}" })).withIndex()) Text(
+    // These lines follow the finger too.
+    val lines by remember(state) {
+        derivedStateOf {
+            val w = state.weather
+            val day = if (dragging) w.day(state.time) else w.days.first()
+            val high = if (day === w.days.first()) "High" else "${day.name} high"
+            listOfNotNull(
+                "Feels like ${w.feelsAt(state.time, state.now).let { if (dragging) fineDegrees(it) else degrees(w.feels) }}",
+                "$high ${degrees(day.high)}   ${if (high == "High") "Low" else "low"} ${degrees(day.low)}",
+                if (dragging) "Forecast for ${clock(state.time, w.offset)}" else w.measured?.let { "Measured ${clock(it.time, w.offset)}, ${it.name}" },
+            )
+        }
+    }
+    for ((i, line) in lines.withIndex()) Text(
         line,
         Modifier.padding(start = 22.dp).graphicsLayer {
             translationY = (265 + i * 25 + pull() / dp * (.40f + i * .04f)) * dp - scroll() * .5f
@@ -545,9 +558,11 @@ private fun Hero(state: SkyState, progress: () -> Float, scroll: () -> Float, pu
 /** Digits roll like an odometer when the temperature changes. */
 @Composable
 private fun RollingNumber(text: String, weight: FontWeight) = Row {
-    text.forEachIndexed { i, ch ->
+    val dot = text.indexOf('.')
+    val whole = if (dot < 0) text.dropLast(1) else text.take(dot)
+    whole.forEachIndexed { i, ch ->
         // Keyed from the right, so the ones column stays the ones column when a digit is added.
-        key(text.length - i) {
+        key(whole.length - i) {
             AnimatedContent(
                 ch,
                 transitionSpec = {
@@ -558,6 +573,10 @@ private fun RollingNumber(text: String, weight: FontWeight) = Row {
             ) { Text("$it", fontSize = 150.sp, lineHeight = 170.sp, letterSpacing = (-5).sp, fontWeight = weight, softWrap = false) }
         }
     }
+    // The decimal is small and changes at once, so it keeps up with a fast finger. It stands on the line of the
+    // degree sign: the rolling digits have no steady line of their own.
+    if (dot >= 0) Text(text.substring(dot, dot + 2), Modifier.alignByBaseline(), fontSize = 64.sp, lineHeight = 72.sp, fontWeight = weight, softWrap = false)
+    Text("°", Modifier.alignByBaseline(), fontSize = 150.sp, lineHeight = 170.sp, letterSpacing = (-5).sp, fontWeight = weight, softWrap = false)
 }
 
 /** Asks once, after the app closed by itself. */

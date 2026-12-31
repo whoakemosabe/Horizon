@@ -122,6 +122,8 @@ class Weather(
 ) {
     fun hour(time: Double): Hour = hours[((time - hours[0].time) / 3600).roundToInt().coerceIn(0, hours.lastIndex)]
 
+    fun day(time: Double): Day = days.lastOrNull { it.start <= time } ?: days.first()
+
     /** The hours of one day, from now on when it is today. */
     fun hoursOf(day: Day, now: Double): List<Hour> = hours.filter { it.time >= day.start && it.time < day.start + 86400 && it.time > now - 3600 }
 
@@ -165,6 +167,7 @@ class Weather(
 
     /** Hourly forecast, bent so that the curve starts at the temperature measured now. */
     fun tempAt(time: Double, now: Double): Float = bent(time, now, temp) { it.temp }
+    fun feelsAt(time: Double, now: Double): Float = bent(time, now, feels) { it.feels ?: feels }
     fun windAt(time: Double, now: Double): Float = bent(time, now, wind) { it.wind ?: wind }.coerceAtLeast(0f)
     fun gustAt(time: Double, now: Double): Float = bent(time, now, gust) { it.gust }.coerceAtLeast(0f)
 

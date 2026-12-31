@@ -1,6 +1,7 @@
 package live.forza.horizon
 
 import live.forza.horizon.sky.Scene
+import live.forza.horizon.data.fineDegrees
 import live.forza.horizon.data.Aurora
 import live.forza.horizon.data.Card
 import live.forza.horizon.data.Level
@@ -34,6 +35,7 @@ import live.forza.horizon.ui.opens
 import live.forza.horizon.update.Updater
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -202,6 +204,18 @@ class HorizonTest {
         val s = Spot("1", "A", 1.0, 2.0, "B", "City", 3f, 4)
         assertEquals(s, Spot.of(JSONObject(s.json().toString())))
         assertEquals(Spot("1", "A", 1.0, 2.0, "B"), Spot.of(JSONObject("""{"id":"1","name":"A","lat":1,"lon":2,"region":"B"}""")))
+    }
+
+    @Test fun `numbers under the finger`() {
+        assertEquals("1.4°", fineDegrees(1.44f))
+        assertEquals("\u22120.3°", fineDegrees(-.3f))
+        assertEquals("0.0°", fineDegrees(-.02f))
+        assertEquals("\u221212.0°", fineDegrees(-11.96f))
+        val w = Weather.parse(forecast(), null, 0f, 0)
+        val now = midnight + 12 * 3600.0
+        assertEquals(w.feels, w.feelsAt(now, now), .01f)
+        assertSame(w.days[0], w.day(now))
+        assertSame(w.days[1], w.day(now + 13 * 3600))
     }
 
     @Test fun `hours of a day`() {

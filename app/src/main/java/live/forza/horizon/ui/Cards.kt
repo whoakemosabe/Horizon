@@ -94,6 +94,7 @@ import live.forza.horizon.data.codeIcon
 import live.forza.horizon.data.codeLabel
 import live.forza.horizon.data.compassShort
 import live.forza.horizon.data.degrees
+import live.forza.horizon.data.fineDegrees
 import live.forza.horizon.data.distanceNumber
 import live.forza.horizon.data.hourLabel
 import live.forza.horizon.data.hourOf
@@ -150,7 +151,7 @@ fun HoursCard(state: SkyState) {
 
     /** What the curve says at a moment, in words. */
     fun says(t: Double) = when (show) {
-        Curve.Temp -> degrees(w.tempAt(t, state.now))
+        Curve.Temp -> fineDegrees(w.tempAt(t, state.now))
         Curve.Rain -> w.hour(t).let { if (it.mm < .05f) "Dry" else rainText(it.mm) }
         Curve.Wind -> "${windNumber(w.windAt(t, state.now))}, gusts ${windText(w.gustAt(t, state.now))}"
     }
