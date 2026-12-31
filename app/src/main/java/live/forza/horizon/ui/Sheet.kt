@@ -1,6 +1,7 @@
 package live.forza.horizon.ui
 
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.animateTo
 import androidx.compose.animation.core.spring
@@ -9,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,13 +33,17 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -54,7 +61,6 @@ import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
@@ -91,16 +97,26 @@ class Sheet(private val scope: CoroutineScope, private val dp: Float) {
     var tall by mutableFloatStateOf(0f)
     private var moving by mutableStateOf(false)
     private var job: Job? = null
+    private var high = false
 
-    val full get() = if (tall > 0) minOf(roof, tall) else roof
-    /** One stop is enough when the content is short, or the screen is low. */
-    val part get() = (screen * PART).let { if (screen < 480 * dp || full < it + 72 * dp) full else it }
+    /** The first stop is the same for every card, so it stays in place when another one slides in. */
+    private val usual get() = screen * PART
+    val full get() = minOf(roof, maxOf(tall, usual))
+    /** One stop is enough when the content fits, or the screen is low. */
+    val part get() = if (screen < 480 * dp || full < usual + 8 * dp) full else usual
     /** How far the page behind has stepped back, 0..1. */
     val lift get() = (rise / (screen * PART)).coerceIn(0f, 1f)
     /** Nothing behind it can be seen, so nothing there has to move. */
     val covers by derivedStateOf { !moving && rise > 0 && rise >= roof - dp }
 
-    fun reset() { job?.cancel(); rise = 0f; tall = 0f; moving = false }
+    fun reset() { job?.cancel(); rise = 0f; tall = 0f; moving = false; high = false }
+
+    /** Another content can need another height. The card stays at the stop where it was, unless a finger holds it. */
+    fun refit(gone: () -> Unit) {
+        val aim = if (high) full else part
+        if (rise == 0f || moving && job?.isActive != true || !moving && abs(rise - aim) < 1) return
+        to(aim, gone = gone)
+    }
 
     /** Follows the finger. [dy] is positive when it goes down. Past the top it gives a little. */
     fun drag(dy: Float) {
@@ -129,6 +145,7 @@ class Sheet(private val scope: CoroutineScope, private val dp: Float) {
     fun to(aim: Float, v: Float = 0f, felt: Boolean = false, gone: () -> Unit) {
         job?.cancel()
         moving = true
+        if (aim > 0 && part < full) high = aim > part + 1
         job = scope.launch {
             var told = !felt || aim == 0f || abs(rise - aim) < 2 * dp
             // Going away it does not bounce.
@@ -169,97 +186,154 @@ class Sheet(private val scope: CoroutineScope, private val dp: Float) {
     }
 
     private companion object {
-        const val PART = .78f
+        const val PART = .84f
         const val FLICK = 420f
         const val HARD = 2600f
     }
 }
 
-/** A card of glass that slides up over the page. Drag it, flick it, or tap the sky to close it. */
+/**
+ * A card of glass that slides up over the page. Drag it, flick it, or tap the sky to close it. It holds one of
+ * [pages]: a swipe over the title or the arrows beside it [turn] to the one before or after.
+ */
 @Composable
-fun SheetCard(sheet: Sheet, title: String, note: String, top: Dp, backdrop: Backdrop, onClose: () -> Unit, content: @Composable () -> Unit) =
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val dp = LocalDensity.current.density
-        val room = maxHeight - top - 10.dp
-        val screen = maxHeight.value * dp
-        SideEffect { sheet.screen = screen; sheet.roof = room.value * dp }
-        LaunchedEffect(sheet) {
-            sheet.reset()
-            snapshotFlow { sheet.tall }.first { it > 0 }
-            sheet.to(sheet.part, gone = onClose)
+fun SheetCard(
+    sheet: Sheet, pages: Int, at: Int, title: (Int) -> String, note: (Int) -> String?, turn: (Int) -> Unit,
+    top: Dp, backdrop: Backdrop, onClose: () -> Unit, content: @Composable (Int) -> Unit,
+) = BoxWithConstraints(Modifier.fillMaxSize()) {
+    val dp = LocalDensity.current.density
+    val room = maxHeight - top - 10.dp
+    val screen = maxHeight.value * dp
+    val wide = maxWidth.value * dp
+    val scope = rememberCoroutineScope()
+    SideEffect { sheet.screen = screen; sheet.roof = room.value * dp }
+    LaunchedEffect(sheet) {
+        sheet.reset()
+        snapshotFlow { sheet.tall }.first { it > 0 }
+        sheet.to(sheet.part, gone = onClose)
+    }
+    fun close() = sheet.to(0f, gone = onClose)
+    // The back gesture pulls the card down a little before it lets go.
+    PredictiveBackHandler { steps ->
+        val from = sheet.rise
+        try {
+            steps.collect { sheet.hold(from * (1 - .14f * it.progress)) }
+            close()
+        } catch (e: CancellationException) {
+            sheet.to(if (from > sheet.part + 1) sheet.full else sheet.part, gone = onClose)
+            throw e
         }
-        fun close() = sheet.to(0f, gone = onClose)
-        // The back gesture pulls the card down a little before it lets go.
-        PredictiveBackHandler { steps ->
-            val from = sheet.rise
+    }
+
+    // Changing the page moves the same way as changing the city: out, and in from the other side.
+    val slip = remember { Animatable(0f) }
+    var turning by remember { mutableStateOf(false) }
+    val page by rememberUpdatedState(at)
+    fun go(to: Int, v: Float = 0f) {
+        if (turning) return
+        scope.launch {
+            if (to !in 0 until pages) { slip.animateTo(0f, spring(.7f, 400f), v); return@launch }
+            turning = true
             try {
-                steps.collect { sheet.hold(from * (1 - .14f * it.progress)) }
-                close()
-            } catch (e: CancellationException) {
-                sheet.to(if (from > sheet.part + 1) sheet.full else sheet.part, gone = onClose)
-                throw e
+                val way = if (to > page) 1 else -1
+                slip.animateTo(-way * wide * .4f, spring(1f, 1400f, wide * .02f), v)
+                turn(to)
+                Feel.land()
+                slip.snapTo(way * wide * .34f)
+                turning = false
+                slip.animateTo(0f, spring(.86f, 320f))
+            } finally {
+                turning = false
             }
         }
+    }
+    fun Modifier.slipping() = graphicsLayer { translationX = slip.value; alpha = (1 - abs(slip.value) / (wide * .38f)).coerceIn(0f, 1f) }
 
-        Box(
-            Modifier.fillMaxSize().graphicsLayer { alpha = sheet.lift }.background(Color(0x3D060D1E))
-                .clickable(null, null, onClickLabel = "Close", role = Role.Button) { Feel.tap(); close() },
-        )
-        val link = remember(sheet) { sheet.link(onClose) }
-        val pull = rememberDraggableState { sheet.drag(it) }
-        Column(
-            Modifier
-                .align(Alignment.TopCenter)
-                .sidePadding()
-                .widthIn(max = 600.dp)
-                .offset { IntOffset(0, (screen - sheet.rise).roundToInt()) }
-                .fillMaxWidth()
-                // Longer than the room, so that no gap shows under it when it swings past the top.
-                .height(room + 90.dp)
-                .drawBackdrop(
-                    backdrop = backdrop,
-                    shape = { Top },
-                    effects = { vibrancy(); blur(26.dp.toPx()) },
-                    highlight = { Highlight(width = 1.dp, alpha = .6f) },
-                    shadow = { Shadow(radius = 24.dp, color = Color.Black.copy(alpha = .28f)) },
-                    onDrawSurface = { drawRect(Color(0xFF0D1830), alpha = .66f) },
-                )
-                .pointerInput(Unit) {} // touches stay on the card
-                .semantics {
-                    paneTitle = title
-                    dismiss { close(); true }
-                    if (sheet.part < sheet.full) {
-                        expand { sheet.to(sheet.full, gone = onClose); true }
-                        collapse { sheet.to(sheet.part, gone = onClose); true }
-                    }
+    Box(
+        Modifier.fillMaxSize().graphicsLayer { alpha = sheet.lift }.background(Color(0x3D060D1E))
+            .clickable(null, null, onClickLabel = "Close", role = Role.Button) { Feel.tap(); close() },
+    )
+    val link = remember(sheet) { sheet.link(onClose) }
+    val pull = rememberDraggableState { sheet.drag(it) }
+    val across = rememberDraggableState { d ->
+        val end = page == 0 && slip.value + d > 0 || page == pages - 1 && slip.value + d < 0
+        if (!turning) scope.launch { slip.snapTo(slip.value + d * if (end) .15f else .7f) }
+    }
+    val name = title(at)
+    Column(
+        Modifier
+            .align(Alignment.TopCenter)
+            .sidePadding()
+            .widthIn(max = 600.dp)
+            .offset { IntOffset(0, (screen - sheet.rise).roundToInt()) }
+            .fillMaxWidth()
+            // Longer than the room, so that no gap shows under it when it swings past the top.
+            .height(room + 90.dp)
+            .drawBackdrop(
+                backdrop = backdrop,
+                shape = { Top },
+                effects = { vibrancy(); blur(26.dp.toPx()) },
+                highlight = { Highlight(width = 1.dp, alpha = .6f) },
+                shadow = { Shadow(radius = 24.dp, color = Color.Black.copy(alpha = .28f)) },
+                onDrawSurface = { drawRect(Color(0xFF0D1830), alpha = .66f) },
+            )
+            .pointerInput(Unit) {} // touches stay on the card
+            .semantics {
+                paneTitle = name
+                dismiss { close(); true }
+                if (sheet.part < sheet.full) {
+                    expand { sheet.to(sheet.full, gone = onClose); true }
+                    collapse { sheet.to(sheet.part, gone = onClose); true }
                 }
-                .draggable(pull, Orientation.Vertical, onDragStopped = { sheet.release(it, onClose) })
-                .nestedScroll(link),
-        ) {
-            Column(Modifier.height(room)) {
-                var head by remember { mutableFloatStateOf(0f) }
-                var body by remember { mutableFloatStateOf(0f) }
-                LaunchedEffect(head, body) { if (head > 0 && body > 0) sheet.tall = head + body }
-                Column(Modifier.fillMaxWidth().onSizeChanged { head = it.height.toFloat() }) {
-                    Box(
-                        Modifier.align(Alignment.CenterHorizontally).size(96.dp, 26.dp)
-                            .clickable(null, null, role = Role.Button) {
-                                Feel.tap()
-                                sheet.to(if (sheet.rise > sheet.part + 1 || sheet.part == sheet.full) (if (sheet.part == sheet.full) 0f else sheet.part) else sheet.full, gone = onClose)
-                            }
-                            .semantics { contentDescription = "Taller or shorter" },
-                        Alignment.Center,
-                    ) { Box(Modifier.size(38.dp, 5.dp).background(Color.White.copy(.5f), Capsule())) }
-                    Row(Modifier.fillMaxWidth().padding(20.dp, 2.dp, 20.dp, 10.dp)) {
-                        Text(title, Modifier.alignByBaseline().weight(1f), fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                        Text(note, Modifier.alignByBaseline(), color = Soft, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            .draggable(pull, Orientation.Vertical, onDragStopped = { sheet.release(it, onClose) })
+            .nestedScroll(link),
+    ) {
+        Column(Modifier.height(room)) {
+            var head by remember { mutableFloatStateOf(0f) }
+            var body by remember { mutableFloatStateOf(0f) }
+            LaunchedEffect(head, body) { if (head > 0 && body > 0) { sheet.tall = head + body; sheet.refit(onClose) } }
+            Column(
+                Modifier.fillMaxWidth().onSizeChanged { head = it.height.toFloat() }
+                    .draggable(across, Orientation.Horizontal, enabled = pages > 1, onDragStopped = { v ->
+                        val aim = slip.value + v * .1f
+                        go(if (abs(aim) < 64 * dp) -1 else if (aim < 0) page + 1 else page - 1, v)
+                    }),
+            ) {
+                Box(
+                    Modifier.align(Alignment.CenterHorizontally).size(96.dp, 22.dp)
+                        .clickable(null, null, role = Role.Button) {
+                            Feel.tap()
+                            sheet.to(if (sheet.part == sheet.full) 0f else if (sheet.rise > sheet.part + 1) sheet.part else sheet.full, gone = onClose)
+                        }
+                        .semantics { contentDescription = "Taller or shorter" },
+                    Alignment.Center,
+                ) { Box(Modifier.size(38.dp, 5.dp).background(Color.White.copy(.5f), Capsule())) }
+                Row(Modifier.fillMaxWidth().padding(8.dp, 0.dp, 8.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Arrow(false, if (at > 0) title(at - 1) else null) { go(at - 1) }
+                    Row(Modifier.weight(1f).slipping(), Arrangement.Center) {
+                        Text(name, Modifier.alignByBaseline(), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        note(at)?.let { Text("  $it", Modifier.alignByBaseline(), color = Soft, fontSize = 15.sp, maxLines = 1) }
                     }
+                    Arrow(true, if (at < pages - 1) title(at + 1) else null) { go(at + 1) }
                 }
-                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-                    Box(Modifier.fillMaxWidth().onSizeChanged { body = it.height.toFloat() }.navigationBarsPadding().padding(16.dp, 0.dp, 16.dp, 24.dp)) { content() }
+            }
+            key(at) {
+                Column(Modifier.weight(1f).fillMaxWidth().slipping().verticalScroll(rememberScrollState())) {
+                    Box(Modifier.fillMaxWidth().onSizeChanged { body = it.height.toFloat() }.navigationBarsPadding().padding(16.dp, 0.dp, 16.dp, 24.dp)) { content(at) }
                 }
             }
         }
     }
+}
+
+/** To the page before or after. [to] is its name, or null at the end. */
+@Composable
+private fun Arrow(right: Boolean, to: String?, go: () -> Unit) = Box(
+    Modifier.size(48.dp).then(if (to == null) Modifier else Modifier.clip(Capsule()).clickable(role = Role.Button) { Feel.tap(); go() }),
+    Alignment.Center,
+) {
+    if (to != null) Icon(Icons.CaretRight, to, Modifier.size(18.dp).graphicsLayer { if (!right) rotationZ = 180f }, tint = Soft)
+}
 
 private val Top = RoundedRectangle(32.dp)

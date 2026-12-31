@@ -15,8 +15,8 @@ enum class PressureUnit(val label: String) { HPa("hPa"), InHg("inHg") }
 enum class DistanceUnit(val label: String) { Km("km"), Miles("mi") }
 
 enum class Card(val title: String, val small: Boolean = false) {
-    Hours("Next 24 hours"), Map("Rain map"), Days("7 days"), Aurora("Aurora"), Air("Air"), Wind("Wind", true), Sun("Sun", true),
-    Humidity("Humidity", true), Pressure("Pressure", true), Feels("Feels like", true), Visibility("Visibility", true),
+    Hours("Next 24 hours"), Map("Rain map"), Days("7 days"), Aurora("Aurora"), Air("Air"), Wind("Wind", true), Sun("Sun", true), Moon("Moon", true),
+    Humidity("Humidity", true), Pressure("Pressure", true), Feels("Feels like", true), Visibility("Visibility", true), Sea("Sea", true),
     Tips("Before you go out"),
 }
 

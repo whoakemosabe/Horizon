@@ -1,5 +1,10 @@
 package live.forza.horizon
 
+import org.junit.Assert.assertNotNull
+import kotlin.math.abs
+import live.forza.horizon.data.date
+import live.forza.horizon.data.longName
+import live.forza.horizon.data.Sea
 import live.forza.horizon.sky.Scene
 import live.forza.horizon.data.fineDegrees
 import live.forza.horizon.data.Aurora
@@ -218,6 +223,44 @@ class HorizonTest {
         assertSame(w.days[1], w.day(now + 13 * 3600))
     }
 
+    /** Compared with the PyEphem library, for 60 days in winter. */
+    @Test fun `the moon rises and sets on time`() {
+        val here = Spot("1", "", 63.98, -22.55)
+        for ((time, up) in listOf(1798685459L to true, 1798976358L to false, 1799582001L to true, 1799886555L to false, 1800183247L to true, 1800702104L to false, 1801009324L to true, 1801302984L to false, 1801908529L to true, 1802211186L to false, 1802509842L to true, 1803114544L to false, 1803425256L to true, 1803714806L to false)) {
+            val found = Moon.events(here, time - 5400.0, time + 5400.0).filter { it.second == up }.minByOrNull { abs(it.first - time) }
+            assertNotNull("$time $up", found)
+            assertEquals("$time $up", time.toDouble(), found!!.first, 240.0)
+        }
+        val now = 1798675200.0 + 43200
+        assertEquals(1799353458.0, Moon.next(.0, now), 1800.0)
+        assertEquals(1800045267.0, Moon.next(.25, now), 1800.0)
+        assertEquals(1800620238.0, Moon.next(.5, now), 1800.0)
+        assertEquals(1801220124.0, Moon.next(.75, now), 1800.0)
+        assertEquals(.428f, Moon.lit(now), .01f)
+        assertEquals("Full moon", Moon.name(Moon.phase(1800620238.0)))
+        assertEquals("New moon", Moon.name(Moon.phase(1799353458.0)))
+        assertEquals("Last quarter", Moon.name(Moon.phase(1801220124.0)))
+    }
+
+    @Test fun `the sea, and places without one`() {
+        fun json(h: String) = """{"latitude":64.17,"longitude":-22.58,"current":{"wave_height":$h,"wave_direction":334,"wave_period":7.05,"sea_surface_temperature":3.8},"hourly":{"time":[100,3700,7300],"wave_height":[$h,2.5,null]}}"""
+        val here = Spot("1", "", 63.98, -22.55)
+        val sea = Sea.parse(json("1.4"), here, 0)!!
+        assertEquals(1.4f, sea.height, .001f)
+        assertEquals(2.5f, sea.at(3700)!!, .001f)
+        assertNull(sea.at(7300))
+        assertEquals(21f, sea.km, 1f)
+        assertNull(Sea.parse(json("null"), here, 0))
+    }
+
+    @Test fun `names of days`() {
+        val now = 1798675200.0 + 43200 // Thursday 31 December 2026
+        assertEquals("Today", longName(now, now, 0))
+        assertEquals("Tomorrow", longName(now + 86400, now, 0))
+        assertEquals("Saturday", longName(now + 2 * 86400, now, 0))
+        assertEquals("2 January", date(now + 2 * 86400, 0))
+    }
+
     @Test fun `hours of a day`() {
         val w = Weather.parse(forecast(), null, 0f, 0)
         assertEquals(24, w.hoursOf(w.days[1], midnight.toDouble()).size)
@@ -251,8 +294,8 @@ class HorizonTest {
 
     @Test fun `opened cards say something sane`() {
         val w = Weather.parse(forecast(), null, 0f, 0)
-        for (c in opens - Card.Sun) for (m in metrics(c, w, midnight + 3600.0)) assertTrue(m.line, m.line.endsWith("."))
-        assertEquals("Strongest at 23:00, gusts reach 21.", metrics(Card.Wind, w, midnight + 3600.0)[0].line)
+        for (c in opens - Card.Sun) for (m in metrics(c, w, midnight + 3600.0, null, "")) assertTrue(m.line, m.line.endsWith("."))
+        assertEquals("Strongest at 23:00, gusts reach 21.", metrics(Card.Wind, w, midnight + 3600.0, null, "")[0].line)
     }
 
     @Test fun `the headline is short and the most important thing`() {

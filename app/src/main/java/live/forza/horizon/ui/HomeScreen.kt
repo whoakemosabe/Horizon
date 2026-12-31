@@ -52,6 +52,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -110,10 +111,12 @@ import live.forza.horizon.data.Store
 import live.forza.horizon.data.Sun
 import live.forza.horizon.data.clock
 import live.forza.horizon.data.codeLabel
+import live.forza.horizon.data.date
 import live.forza.horizon.data.degrees
 import live.forza.horizon.data.fineDegrees
 import live.forza.horizon.data.lead
 import live.forza.horizon.data.leading
+import live.forza.horizon.data.longName
 import live.forza.horizon.notify.Notifier
 import live.forza.horizon.sky.Pace
 import live.forza.horizon.sky.SkyState
@@ -133,6 +136,9 @@ fun HomeScreen() {
     var settings by rememberSaveable { mutableStateOf(false) }
     var map by rememberSaveable { mutableStateOf(false) }
     var opened by rememberSaveable { mutableStateOf<Card?>(null) }
+    var day by rememberSaveable { mutableIntStateOf(0) }
+    // The cards that open, in the order of the page: the ones next to the open card.
+    var line by rememberSaveable { mutableStateOf(listOf<Card>()) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) scope.launch { store.refresh(15) }
     }
@@ -163,11 +169,18 @@ fun HomeScreen() {
         val density = LocalDensity.current.density
         val sheet = remember { Sheet(scope, density) }
         val backdrop = rememberLayerBackdrop()
-        WeatherScreen(s, store, settings || map || opened != null && sheet.covers, backdrop, { if (opened == null) 0f else sheet.lift }, { cities = true }, { map = true }, { opened = it }) { settings = true }
+        WeatherScreen(s, store, settings || map || opened != null && sheet.covers, backdrop, { if (opened == null) 0f else sheet.lift }, { cities = true }, { map = true }, { c, d, l -> line = l; day = d; opened = c }) { settings = true }
         opened?.let { c ->
-            key(c) {
-                SheetCard(sheet, c.title, s.spot.name, WindowInsets.statusBars.asPaddingValues().calculateTopPadding(), backdrop, { opened = null }) { Details(c, s) }
-            }
+            val days = s.weather.days
+            val ofDay = c == Card.Days
+            val cards = line.ifEmpty { listOf(c) }
+            SheetCard(
+                sheet, if (ofDay) days.size else cards.size, if (ofDay) day.coerceIn(days.indices) else cards.indexOf(c).coerceAtLeast(0),
+                title = { i -> if (ofDay) longName(days[i].start + 43200.0, s.now, s.weather.offset) else cards[i].title },
+                note = { i -> if (ofDay) date(days[i].start + 43200.0, s.weather.offset) else null },
+                turn = { i -> if (ofDay) day = i else opened = cards[i] },
+                WindowInsets.statusBars.asPaddingValues().calculateTopPadding(), backdrop, { opened = null },
+            ) { i -> Details(if (ofDay) c else cards[i], i, s) }
         }
     } else Column(
         Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF0B1A3C), Color(0xFF2B4C77)))).padding(28.dp),
@@ -195,7 +208,7 @@ fun HomeScreen() {
 }
 
 @Composable
-private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, backdrop: LayerBackdrop, lift: () -> Float, openCities: () -> Unit, openMap: () -> Unit, openCard: (Card) -> Unit, openSettings: () -> Unit) =
+private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, backdrop: LayerBackdrop, lift: () -> Float, openCities: () -> Unit, openMap: () -> Unit, openCard: (Card, Int, List<Card>) -> Unit, openSettings: () -> Unit) =
     BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF0A1428))) {
     val dp = LocalDensity.current.density
     val screen = maxHeight
@@ -370,8 +383,10 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, backdr
             }
             val rows = cardRows((if (Prefs.smart) Prefs.order.leading(first) else Prefs.order).filter {
                 // In summer the nights are too light, and outside Iceland there is no forecast for it.
-                it !in Prefs.hidden && (it != Card.Aurora || store.aurora[state.spot.id]?.nights(state.now)?.isNotEmpty() == true)
+                it !in Prefs.hidden && (it != Card.Aurora || store.aurora[state.spot.id]?.nights(state.now)?.isNotEmpty() == true) && (it != Card.Sea || store.sea[state.spot.id] != null)
             })
+
+            val turns = rows.flatten().filter { it in opens }
 
             @Composable
             fun Glass(id: Int, row: Int, modifier: Modifier = Modifier.fillMaxWidth(), onClick: (() -> Unit)? = null, content: @Composable () -> Unit) {
@@ -421,9 +436,9 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, backdr
             if (update.release != null) Glass(0, 0, onClick = Updater::show) { UpdateCard(update) }
             rows.forEachIndexed { row, cards ->
                 key(cards.joinToString()) {
-                    if (!cards[0].small) Glass(1 + cards[0].ordinal, row, onClick = { openCard(cards[0]) }.takeIf { cards[0] in opens }) { CardContent(cards[0], state, openMap) }
+                    if (!cards[0].small) Glass(1 + cards[0].ordinal, row, onClick = { openCard(cards[0], 0, turns) }.takeIf { cards[0] in opens }) { CardContent(cards[0], state, openMap) { openCard(Card.Days, it, turns) } }
                     else Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        for (c in cards) Glass(1 + c.ordinal, row, Modifier.weight(1f).height(184.dp), { openCard(c) }.takeIf { c in opens }) { CardContent(c, state, openMap) }
+                        for (c in cards) Glass(1 + c.ordinal, row, Modifier.weight(1f).height(184.dp), { openCard(c, 0, turns) }.takeIf { c in opens }) { CardContent(c, state, openMap) {} }
                     }
                 }
             }
@@ -479,14 +494,16 @@ private fun cardRows(cards: List<Card>): List<List<Card>> = buildList {
 }
 
 @Composable
-private fun CardContent(card: Card, state: SkyState, openMap: () -> Unit) = when (card) {
+private fun CardContent(card: Card, state: SkyState, openMap: () -> Unit, openDay: (Int) -> Unit) = when (card) {
     Card.Hours -> HoursCard(state)
     Card.Map -> MapCard(state, openMap)
-    Card.Days -> DaysCard(state)
+    Card.Days -> DaysCard(state, openDay)
     Card.Aurora -> Store.get(LocalContext.current).aurora[state.spot.id]?.let { AuroraCard(it, state) } ?: Unit
     Card.Air -> AirCard(state)
     Card.Wind -> WindCard(state)
     Card.Sun -> SunCard(state)
+    Card.Moon -> MoonCard(state)
+    Card.Sea -> Store.get(LocalContext.current).sea[state.spot.id]?.let { SeaCard(state, it) } ?: Unit
     Card.Humidity -> HumidityCard(state)
     Card.Pressure -> PressureCard(state)
     Card.Feels -> FeelsCard(state)

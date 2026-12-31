@@ -51,11 +51,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kyant.shapes.RoundedRectangle
-import kotlin.math.abs
 import kotlin.math.roundToInt
 import live.forza.horizon.data.Card
 import live.forza.horizon.data.Hour
 import live.forza.horizon.data.Prefs
+import live.forza.horizon.data.Sea
+import live.forza.horizon.data.waveNumber
+import live.forza.horizon.data.waveUnit
 import live.forza.horizon.data.Store
 import live.forza.horizon.data.Weather
 import live.forza.horizon.data.clock
@@ -77,15 +79,16 @@ class Metric(
     /** Limits the scale always holds, and the smallest height it can have. */
     val from: Float? = null, val to: Float? = null, val span: Float = 1f,
     val also: Pair<String, (Hour) -> Float?>? = null,
+    val facts: List<Pair<String, String>> = emptyList(),
     val value: (Hour) -> Float?,
 )
 
 /** Cards that open. */
-val opens = setOf(Card.Aurora, Card.Air, Card.Wind, Card.Sun, Card.Humidity, Card.Pressure, Card.Feels, Card.Visibility)
+val opens = setOf(Card.Hours, Card.Moon, Card.Sea, Card.Aurora, Card.Air, Card.Wind, Card.Sun, Card.Humidity, Card.Pressure, Card.Feels, Card.Visibility)
 
 private val Blues = listOf(Color(0xFFCBE9FF), Color(0xFF54BDFF))
 
-fun metrics(card: Card, w: Weather, now: Double): List<Metric> {
+fun metrics(card: Card, w: Weather, now: Double, sea: Sea?, place: String): List<Metric> {
     val day = w.hours.filter { it.time > now && it.time <= now + 24 * 3600 }
     fun at(h: Hour) = dayAndTime(h.time.toDouble(), now, w.offset).replaceFirstChar(Char::lowercase)
     /** "at 21:00", "tomorrow at 05:00" */
@@ -185,24 +188,42 @@ fun metrics(card: Card, w: Weather, now: Double): List<Metric> {
                 ) { it.uv },
             )
         }
+        Card.Sea -> {
+            sea ?: return emptyList()
+            val top = day.filter { sea.at(it.time) != null }.maxByOrNull { sea.at(it.time)!! }
+            val most = top?.let { sea.at(it.time) } ?: sea.height
+            listOf(
+                Metric(
+                    "Sea", Icons.Waves, waveNumber(sea.height), "$waveUnit waves" + (sea.from?.let { " from the ${compassName(it)}" } ?: ""),
+                    if (top != null && most > sea.height * 1.15f + .1f) "Highest ${on(top)}, ${waveNumber(most)} $waveUnit." else if (day.minOf { sea.at(it.time) ?: most } < sea.height * .75f) "The waves become lower in the next day." else "The waves stay about the same for a day.",
+                    "The open sea nearest to $place, about ${distanceNumber(sea.km)} ${Prefs.distance.label} away. At the shore and in a harbor it can be very different. For a trip at sea, use the official marine forecast.",
+                    Blues, ::waveNumber, from = 0f, span = 2f,
+                    facts = listOfNotNull(sea.water?.let { "Water" to degrees(it) }, sea.period?.let { "Time between waves" to "${it.roundToInt()} seconds" }),
+                ) { sea.at(it.time) },
+            )
+        }
         else -> emptyList()
     }
 }
 
-/** What a card shows when it is open: the weather of one thing, hour by hour and day by day. */
+/** What a card shows when it is open. [day] says which day, for the card of a day. */
 @Composable
-fun Details(card: Card, state: SkyState) = Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-    if (card == Card.Sun) SunPage(state)
-    else if (card == Card.Aurora) Store.get(LocalContext.current).aurora[state.spot.id]?.let { AuroraPage(it, state) }
-    else {
-        val all = remember(card, state.weather) { metrics(card, state.weather, state.now) }
-        for (m in all) MetricPage(m, state, titled = all.size > 1)
+fun Details(card: Card, day: Int, state: SkyState) = Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    val store = Store.get(LocalContext.current)
+    when (card) {
+        Card.Hours -> HoursPage(state, null)
+        Card.Days -> state.weather.days.getOrNull(day)?.let { HoursPage(state, it) }
+        Card.Sun -> SunPage(state)
+        Card.Moon -> MoonPage(state)
+        Card.Aurora -> store.aurora[state.spot.id]?.let { AuroraPage(it, state) }
+        else -> {
+            val sea = store.sea[state.spot.id]
+            val all = remember(card, state.weather, sea) { metrics(card, state.weather, state.now, sea, state.spot.name) }
+            for (m in all) MetricPage(m, state, titled = all.size > 1)
+        }
     }
     state.weather.measured?.takeIf { card in setOf(Card.Wind, Card.Humidity, Card.Pressure, Card.Feels) }?.let {
-        Text(
-            "Now is measured at ${it.name}, ${clock(it.time, state.weather.offset)}. The hours after that are the forecast.",
-            color = Soft, fontSize = 13.sp, lineHeight = 18.sp,
-        )
+        About("Now is measured at ${it.name}, ${clock(it.time, state.weather.offset)}. The hours after that are the forecast.")
     }
 }
 
@@ -213,14 +234,8 @@ internal fun Panel(content: @Composable () -> Unit) =
 @Composable
 private fun MetricPage(m: Metric, state: SkyState, titled: Boolean) {
     val w = state.weather
-    Column(Modifier.padding(4.dp, 4.dp)) {
-        if (titled) CardTitle(m.icon, m.title)
-        Row {
-            Text(m.now, Modifier.alignByBaseline(), fontSize = 60.sp, fontWeight = FontWeight.Light, letterSpacing = (-2).sp)
-            Text("  ${m.unit}", Modifier.alignByBaseline(), fontSize = 16.sp, fontWeight = FontWeight.Medium)
-        }
-        Text(m.line, Modifier.padding(top = 2.dp), fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
-    }
+    if (titled) Box(Modifier.padding(horizontal = 4.dp)) { CardTitle(m.icon, m.title) }
+    Headline(m.now, m.unit, m.line)
     Panel { MetricChart(m, state) }
     val days = w.days.map { d -> d to w.hoursOf(d, 0.0).mapNotNull(m.value) }.filter { it.second.size > 3 }
     if (days.size > 1) Panel {
@@ -241,7 +256,8 @@ private fun MetricPage(m: Metric, state: SkyState, titled: Boolean) {
             Text(m.show(b), Modifier.width(48.dp), fontWeight = FontWeight.Medium, textAlign = TextAlign.End)
         }
     }
-    Text(m.about, Modifier.padding(horizontal = 4.dp), color = Soft, fontSize = 14.sp, lineHeight = 20.sp)
+    Facts(m.facts)
+    About(m.about)
 }
 
 /** The next day, three days or week. Drag to read any hour. */
@@ -342,38 +358,4 @@ private fun MetricChart(m: Metric, state: SkyState) {
             drawCircle(Color.White, 6.dp.toPx(), Offset(x(i), y(main[i])))
         }
     }
-}
-
-@Composable
-private fun SunPage(state: SkyState) {
-    val w = state.weather
-    val today = w.days.first()
-    fun long(d: live.forza.horizon.data.Day) = d.sunset - d.sunrise
-    fun text(s: Long) = "${s / 3600} h ${s % 3600 / 60} min"
-    val change = w.days.getOrNull(1)?.let { long(it) - long(today) } ?: 0
-    Column(Modifier.padding(4.dp)) {
-        Text(text(long(today).coerceAtLeast(0)), fontSize = 44.sp, fontWeight = FontWeight.Light, letterSpacing = (-1).sp)
-        Text(
-            when {
-                abs(change) < 20 -> "Tomorrow is as long as today."
-                else -> "Tomorrow is ${(abs(change) / 60).let { if (it == 0L) "${abs(change)} seconds" else "$it min ${abs(change) % 60} s" }} ${if (change > 0) "longer" else "shorter"}."
-            },
-            fontSize = 18.sp, fontWeight = FontWeight.Medium,
-        )
-    }
-    Panel {
-        for (d in w.days) Row(Modifier.height(44.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-            Text(d.name, Modifier.width(52.dp), fontWeight = FontWeight.Medium, maxLines = 1)
-            Text(clock(d.sunrise.toDouble(), w.offset), Modifier.width(54.dp), color = Soft, textAlign = TextAlign.End, maxLines = 1)
-            Canvas(Modifier.weight(1f).height(6.dp)) {
-                val r = CornerRadius(size.height / 2)
-                drawRoundRect(Color.White.copy(.14f), cornerRadius = r)
-                val a = ((d.sunrise - d.start) / 86400f).coerceIn(0f, 1f) * size.width
-                val b = ((d.sunset - d.start) / 86400f).coerceIn(0f, 1f) * size.width
-                drawRoundRect(Warm, Offset(a, 0f), Size((b - a).coerceAtLeast(size.height), size.height), r)
-            }
-            Text(clock(d.sunset.toDouble(), w.offset), Modifier.width(54.dp), fontWeight = FontWeight.Medium, maxLines = 1)
-        }
-    }
-    Text("The bar is the whole day, from midnight to midnight. The bright part is from sunrise to sunset.", Modifier.padding(horizontal = 4.dp), color = Soft, fontSize = 14.sp, lineHeight = 20.sp)
 }

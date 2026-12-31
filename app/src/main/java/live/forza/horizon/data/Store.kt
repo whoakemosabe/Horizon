@@ -50,6 +50,7 @@ class Store private constructor(val context: Context) {
     val spots = mutableStateListOf<Spot>()
     val weather = mutableStateMapOf<String, Weather>()
     val aurora = mutableStateMapOf<String, Aurora>()
+    val sea = mutableStateMapOf<String, Sea>()
     /** Official warnings for Iceland, the worst first. */
     var warnings by mutableStateOf<List<Warning>>(emptyList())
         private set
@@ -85,6 +86,7 @@ class Store private constructor(val context: Context) {
 
     private fun put(s: Spot, found: Pair<Weather, Aurora?>) {
         weather[s.id] = found.first
+        own.launch { withContext(Dispatchers.IO) { savedSea(s) }?.takeIf { still(s) }?.let { sea[s.id] = it } }
         found.second?.let { aurora[s.id] = it }
     }
 
@@ -188,10 +190,33 @@ class Store private constructor(val context: Context) {
         }
     }
 
+    private fun seaFile(s: Spot) = File(files, "${s.id}.sea")
+    private fun savedSea(s: Spot): Sea? = runCatching { seaFile(s).takeIf { it.exists() }?.let { Sea.parse(it.readText(), s, it.lastModified()) } }.getOrNull()
+
+    /** Waves change slowly, so this asks every three hours. A place without a sea is asked again after a month. */
+    private suspend fun loadSea(s: Spot, ready: Job) {
+        try {
+            val known = known(s)
+            val age = if (known) withContext(Dispatchers.IO) { System.currentTimeMillis() - seaFile(s).lastModified() } else Long.MAX_VALUE
+            if (age < if (sea[s.id] != null) 3 * 3600_000L else 30 * 86400_000L) return
+            val json = withContext(Dispatchers.IO) { get("$SEA&latitude=${s.lat}&longitude=${s.lon}", wait = 6_000) }
+            val found = withContext(Dispatchers.IO) { Sea.parse(json, s, System.currentTimeMillis()) }
+            ready.join()
+            if (!still(s)) return
+            if (found != null) sea[s.id] = found else sea.remove(s.id)
+            withContext(Dispatchers.IO) { seaFile(s).writeText(json) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The last one stays. A wave forecast is good for days.
+        }
+    }
+
     /** [arrive] runs once, just before the first answer shows, or when there is none. */
     private suspend fun load(s: Spot, arrive: () -> Unit = {}) = coroutineScope {
         val ready = Job()
         if (Warning.near(s)) launch { loadAurora(s, ready) }
+        launch { loadSea(s, ready) }
         // A place that is not new does not wait.
         if (known(s)) ready.complete()
         loadWeather(s) { arrive(); ready.complete() }
@@ -300,8 +325,8 @@ class Store private constructor(val context: Context) {
         fun settle() {
             val at = spots.indexOfFirst { it.isHere }
             if (at < 0) spots.add(0, here) else spots[at] = here.copy(scene = spots[at].scene)
-            File(files, Spot.HERE).delete(); File(files, "${Spot.HERE}.aurora").delete()
-            aurora.remove(Spot.HERE); weather.remove(Spot.HERE)
+            File(files, Spot.HERE).delete(); File(files, "${Spot.HERE}.aurora").delete(); File(files, "${Spot.HERE}.sea").delete()
+            aurora.remove(Spot.HERE); sea.remove(Spot.HERE); weather.remove(Spot.HERE)
             save()
         }
         if (old == null) settle()
@@ -423,6 +448,8 @@ class Store private constructor(val context: Context) {
         private const val STATION = "https://api.vedur.is/weather"
         private const val STATIONS = "stations.json"
         private const val WARNINGS = "warnings.json"
+        private const val SEA = "https://marine-api.open-meteo.com/v1/marine?timeformat=unixtime&timezone=auto&forecast_days=7" +
+            "&current=wave_height,wave_direction,wave_period,sea_surface_temperature&hourly=wave_height"
         private const val FORECAST = "https://api.open-meteo.com/v1/forecast?wind_speed_unit=ms&timeformat=unixtime&forecast_days=7" +
             "&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m" +
             "&hourly=temperature_2m,weather_code,cloud_cover,precipitation,uv_index,visibility,dew_point_2m,pressure_msl,wind_gusts_10m,wind_speed_10m,wind_direction_10m,apparent_temperature,relative_humidity_2m,snow_depth" +

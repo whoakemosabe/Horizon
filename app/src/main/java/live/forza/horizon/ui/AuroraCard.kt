@@ -159,8 +159,5 @@ fun AuroraPage(aurora: Aurora, state: SkyState) {
             }
         }
     }
-    Text(
-        "The number puts together how active the aurora is, the clouds, the moon and how dark it is. From Ljós, with data from NOAA and Open-Meteo.",
-        Modifier.padding(horizontal = 4.dp), color = Soft, fontSize = 14.sp, lineHeight = 20.sp,
-    )
+    About("The number puts together how active the aurora is, the clouds, the moon and how dark it is. From Ljós, with data from NOAA and Open-Meteo.")
 }

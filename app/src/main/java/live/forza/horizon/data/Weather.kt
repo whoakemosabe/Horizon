@@ -113,6 +113,19 @@ class Day(val start: Long, val name: String, val code: Int, val low: Float, val 
     val sky get() = Sky.of(code)
 }
 
+/** "Today", "Tomorrow" or "Saturday". */
+fun longName(time: Double, now: Double, offset: Int): String = when (val d = localDay(time, offset) - localDay(now, offset)) {
+    0L -> "Today"
+    1L -> "Tomorrow"
+    else -> listOf("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")[Math.floorMod(localDay(now, offset) + d + 4, 7L).toInt()]
+}
+
+/** "3 January" */
+fun date(time: Double, offset: Int): String =
+    java.time.LocalDate.ofEpochDay(localDay(time, offset)).let { "${it.dayOfMonth} ${it.month.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.ENGLISH)}" }
+
+private fun localDay(time: Double, offset: Int) = Math.floorDiv(time.toLong() + offset, 86400L)
+
 class Weather(
     val offset: Int, val temp: Float, val feels: Float, val code: Int, val cloud: Float, val mm: Float,
     val humidity: Int, val pressure: Float, val wind: Float, val gust: Float, val windFrom: Float,
@@ -309,31 +322,6 @@ object Sun {
     }
 
     fun x(spot: Spot, time: Double): Float = (.025 + (at(spot, time).second / 1.6).coerceIn(-1.4, 1.4) * .11).toFloat()
-}
-
-/** Where the moon is and how much of it is lit. Good to about a degree, which is plenty for a picture. */
-object Moon {
-    /** 0 new, 0.25 first quarter, 0.5 full, 0.75 last quarter. */
-    fun phase(time: Double): Float {
-        val p = (time / 86400 + 2440587.5 - 2451550.1) / 29.530588853
-        return (p - kotlin.math.floor(p)).toFloat()
-    }
-
-    /** Sine of its height, and the hour angle: 0 when it is due south, negative before. */
-    fun at(spot: Spot, time: Double): Pair<Float, Float> {
-        val r = PI / 180
-        val n = time / 86400 + 2440587.5 - 2451545.0
-        val m = (134.963 + 13.064993 * n) * r
-        val lon = (218.316 + 13.176396 * n + 6.289 * sin(m)) * r
-        val lat = 5.128 * sin((93.272 + 13.229350 * n) * r) * r
-        val e = 23.439 * r
-        val dec = asin(sin(lat) * cos(e) + cos(lat) * sin(e) * sin(lon))
-        val ra = kotlin.math.atan2(sin(lon) * cos(e) - kotlin.math.tan(lat) * sin(e), cos(lon))
-        var ha = ((18.697374558 + 24.06570982441908 * n) * 15 * r + spot.lon * r - ra) % (2 * PI)
-        if (ha > PI) ha -= 2 * PI
-        if (ha < -PI) ha += 2 * PI
-        return (sin(spot.lat * r) * sin(dec) + cos(spot.lat * r) * cos(dec) * cos(ha)).toFloat() to ha.toFloat()
-    }
 }
 
 private val compass = listOf("north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest")

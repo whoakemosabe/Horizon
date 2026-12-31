@@ -2,7 +2,6 @@ package live.forza.horizon.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -16,7 +15,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,19 +29,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,7 +47,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
@@ -59,15 +54,11 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -81,14 +72,12 @@ import com.kyant.shapes.RoundedRectangle
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import live.forza.horizon.data.Curve
 import live.forza.horizon.data.Day
 import live.forza.horizon.data.Prefs
 import live.forza.horizon.data.Sky
 import live.forza.horizon.data.Sun
-import live.forza.horizon.data.Weather
 import live.forza.horizon.data.clock
 import live.forza.horizon.data.codeIcon
 import live.forza.horizon.data.codeLabel
@@ -98,7 +87,11 @@ import live.forza.horizon.data.fineDegrees
 import live.forza.horizon.data.distanceNumber
 import live.forza.horizon.data.hourLabel
 import live.forza.horizon.data.hourOf
+import live.forza.horizon.data.Moon
+import live.forza.horizon.data.Sea
 import live.forza.horizon.data.pressureNumber
+import live.forza.horizon.data.waveNumber
+import live.forza.horizon.data.waveUnit
 import live.forza.horizon.data.rainText
 import live.forza.horizon.data.shown
 import live.forza.horizon.data.windNumber
@@ -303,7 +296,7 @@ internal val Warm = Color(0xFFFFE08A)
 internal val Cold = Color(0xFF8FD0FF)
 
 @Composable
-fun DaysCard(state: SkyState) {
+fun DaysCard(state: SkyState, open: (Int) -> Unit) {
     val days = state.weather.days
     var curve by remember { mutableStateOf(false) }
     Column(Modifier.padding(18.dp, 12.dp, 18.dp, 8.dp)) {
@@ -316,7 +309,7 @@ fun DaysCard(state: SkyState) {
                 (fadeIn(tween(260, 90)) togetherWith fadeOut(tween(140))) using SizeTransform(clip = true) { _, _ -> spring(.82f, 320f) }
             },
             label = "days",
-        ) { if (it) DaysCurve(days) else DaysBars(state, days) }
+        ) { if (it) DaysCurve(days, open) else DaysBars(days, open) }
     }
 }
 
@@ -334,104 +327,33 @@ private fun Switcher(right: Boolean, set: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun DaysBars(state: SkyState, days: List<Day>) {
+private fun DaysBars(days: List<Day>, open: (Int) -> Unit) {
     val lo = days.minOf { it.low }; val hi = days.maxOf { it.high }
-    var open by remember { mutableIntStateOf(-1) }
     Column(Modifier.padding(top = 6.dp)) {
         days.forEachIndexed { i, d ->
-            Column(
-                Modifier
-                    .animateContentSize(spring(.8f, 380f))
-                    .clickable(null, null, onClickLabel = "Show details") {
-                        open = if (open == i) -1 else i
-                        Feel.tap()
-                    },
+            Row(
+                Modifier.height(48.dp).clickable(null, null, onClickLabel = "Open the day", role = Role.Button) { Feel.tap(); open(i) },
+                Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
             ) {
-                Row(Modifier.height(48.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                    Text(d.name, Modifier.width(52.dp), fontWeight = FontWeight.Medium, maxLines = 1)
-                    Image(painterResource(codeIcon(d.code, false)), codeLabel(d.code, false), Modifier.size(28.dp))
-                    Text(degrees(d.low), Modifier.width(38.dp), color = Soft, textAlign = TextAlign.End, fontWeight = FontWeight.Medium)
-                    Canvas(Modifier.weight(1f).height(5.dp)) {
-                        val r = CornerRadius(size.height / 2)
-                        drawRoundRect(Color.White.copy(.16f), cornerRadius = r)
-                        val span = (hi - lo).coerceAtLeast(1f)
-                        val a = (d.low - lo) / span * size.width
-                        val b = ((d.high - lo) / span * size.width).coerceAtLeast(a + size.height)
-                        drawRoundRect(Brush.horizontalGradient(listOf(Cold, Warm), a, b), Offset(a, 0f), Size(b - a, size.height), r)
-                    }
-                    Text(degrees(d.high), Modifier.width(38.dp), textAlign = TextAlign.End, fontWeight = FontWeight.Medium)
+                Text(d.name, Modifier.width(52.dp), fontWeight = FontWeight.Medium, maxLines = 1)
+                Image(painterResource(codeIcon(d.code, false)), codeLabel(d.code, false), Modifier.size(28.dp))
+                Text(degrees(d.low), Modifier.width(38.dp), color = Soft, textAlign = TextAlign.End, fontWeight = FontWeight.Medium)
+                Canvas(Modifier.weight(1f).height(5.dp)) {
+                    val r = CornerRadius(size.height / 2)
+                    drawRoundRect(Color.White.copy(.16f), cornerRadius = r)
+                    val span = (hi - lo).coerceAtLeast(1f)
+                    val a = (d.low - lo) / span * size.width
+                    val b = ((d.high - lo) / span * size.width).coerceAtLeast(a + size.height)
+                    drawRoundRect(Brush.horizontalGradient(listOf(Cold, Warm), a, b), Offset(a, 0f), Size(b - a, size.height), r)
                 }
-                if (open == i) DayHours(state, d)
-                if (open == i) Row(Modifier.padding(bottom = 14.dp)) {
-                    Detail("Wind", windText(d.wind), Modifier.weight(1f))
-                    Detail("Rain or snow", rainText(d.mm), Modifier.weight(1f))
-                    val m = ((d.sunset - d.sunrise) / 60).toInt().coerceAtLeast(0)
-                    Detail("Daylight", "${m / 60} h ${m % 60} min", Modifier.weight(1f))
-                }
-            }
-        }
-    }
-}
-
-/** Every hour of one day, side by side. Another day than today starts at 6 in the morning. */
-@Composable
-private fun DayHours(state: SkyState, day: Day) {
-    val w = state.weather
-    val hours = remember(w, day) { w.hoursOf(day, state.now) }
-    if (hours.isEmpty()) return
-    val wide = 50.dp
-    val px = with(LocalDensity.current) { wide.roundToPx() }
-    val scroll = rememberScrollState(if (hours.size < 24) 0 else 6 * px)
-    var room by remember { mutableIntStateOf(0) }
-    LaunchedEffect(scroll) {
-        snapshotFlow { (scroll.value + px / 2) / px }.drop(1).collect { if (scroll.isScrollInProgress) Feel.notch(.1f) }
-    }
-    Row(
-        Modifier
-            .padding(top = 2.dp, bottom = 14.dp)
-            .fillMaxWidth()
-            .onSizeChanged { room = it.width }
-            .horizontalScroll(scroll),
-    ) {
-        hours.forEachIndexed { i, h ->
-            val night = Sun.height(state.spot, h.time.toDouble()) < 0
-            Column(
-                Modifier.width(wide).graphicsLayer {
-                    // Fades out at the ends, where there is more to see.
-                    val left = (i * px - scroll.value).toFloat()
-                    compositingStrategy = CompositingStrategy.ModulateAlpha
-                    alpha = if (room == 0) 1f else (1 + minOf(left, room - left - px) / px * 1.4f).coerceIn(0f, 1f)
-                }.clearAndSetSemantics {
-                    contentDescription = "${clock(h.time.toDouble(), w.offset)}, ${codeLabel(h.code, night)}, ${degrees(h.temp)}, ${rainText(h.mm)}" +
-                        (h.wind?.let { ", wind ${windText(it)}" } ?: "")
-                },
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(hourLabel(hourOf(h.time.toDouble(), w.offset)), color = Soft, fontSize = 13.sp, maxLines = 1)
-                Image(painterResource(codeIcon(h.code, night)), null, Modifier.padding(vertical = 5.dp).size(28.dp))
-                Text(degrees(h.temp), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    if (h.mm < .05f) "" else rainText(h.mm).substringBefore(' '),
-                    color = Color(0xFF9AD8FF), fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium,
-                )
-                if (h.wind != null) Row(Modifier.padding(top = 2.dp), Arrangement.spacedBy(3.dp), Alignment.CenterVertically) {
-                    // The arrow points where the wind goes. The icon itself points up and left.
-                    if (h.from != null) Icon(Icons.NavigationArrow, null, Modifier.size(10.dp).graphicsLayer { rotationZ = h.from + 180 + 45 }, tint = Soft)
-                    Text(windNumber(h.wind), color = Soft, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                }
+                Text(degrees(d.high), Modifier.width(38.dp), textAlign = TextAlign.End, fontWeight = FontWeight.Medium)
             }
         }
     }
 }
 
 @Composable
-private fun Detail(label: String, value: String, modifier: Modifier) = Column(modifier) {
-    Text(label, color = Soft, fontSize = 13.sp)
-    Text(value, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-}
-
-@Composable
-private fun DaysCurve(days: List<Day>) {
+private fun DaysCurve(days: List<Day>, open: (Int) -> Unit) {
     val measurer = rememberTextMeasurer()
     val icons = days.map { painterResource(codeIcon(it.code, false)) }
     val style = TextStyle(color = Color.White, fontFamily = Hanken, fontSize = 14.sp, fontWeight = FontWeight.Medium)
@@ -440,6 +362,8 @@ private fun DaysCurve(days: List<Day>) {
     Canvas(
         Modifier.padding(top = 14.dp, bottom = 6.dp).fillMaxWidth().height(208.dp).semantics {
             contentDescription = days.joinToString { "${it.name}: ${degrees(it.low)} to ${degrees(it.high)}" }
+        }.pointerInput(days) {
+            detectTapGestures { Feel.tap(); open((it.x / size.width * days.size).toInt().coerceIn(days.indices)) }
         },
     ) {
         val lo = days.minOf { it.low }; val hi = days.maxOf { it.high }
@@ -582,6 +506,45 @@ fun SunCard(state: SkyState) = Box(Modifier.fillMaxSize()) {
         CardTitle(Icons.SunHorizon, "Sun")
         Big(next?.let { clock(it.first.toDouble(), w.offset) } ?: "\u2013")
         Small(next?.second ?: "No sunrise this week")
+    }
+}
+
+@Composable
+fun MoonCard(state: SkyState) = Box(Modifier.fillMaxSize()) {
+    val phase = Moon.phase(state.now)
+    val image = moonImage()
+    Column(Pad) {
+        CardTitle(Icons.Moon, "Moon")
+        Big("${(Moon.lit(state.now) * 100).roundToInt()}", "% lit")
+        Small(Moon.name(phase))
+    }
+    Canvas(Modifier.align(Alignment.BottomEnd).padding(16.dp).size(74.dp)) { moon(image, phase, state.spot.lat < 0) }
+}
+
+/** Waves that roll by, higher and slower when the sea is rough. */
+@Composable
+fun SeaCard(state: SkyState, sea: Sea) = Box(Modifier.fillMaxSize()) {
+    Canvas(Modifier.fillMaxSize().clip(CardShape)) {
+        state.tick
+        val high = (2.5f + sea.height * 2.2f).coerceAtMost(12f)
+        val pace = 9f / (sea.period ?: 8f).coerceIn(3f, 16f)
+        for (row in 0..2) {
+            val y0 = size.height - (42 - row * 15).dp.toPx()
+            val path = Path()
+            for (i in 0..40) {
+                // Sharper on top than below, as real waves are.
+                val swing = sin(i * .33f - state.clock * pace + row * 2.1f)
+                val y = y0 - (swing + .28f * swing * swing) * high.dp.toPx() * (1 - row * .18f)
+                val x = size.width * i / 40
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(path, Color(0xFFBFE6FF).copy(.75f - row * .22f), style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
+        }
+    }
+    Column(Pad) {
+        CardTitle(Icons.Waves, "Sea")
+        Big(waveNumber(sea.height), waveUnit)
+        Small(listOfNotNull(sea.from?.let { "Waves from ${compassShort(it)}" }, sea.water?.let { "Water ${degrees(it)}" }).joinToString("\n"))
     }
 }
 
