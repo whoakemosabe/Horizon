@@ -130,6 +130,7 @@ fun HomeScreen() {
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) scope.launch { store.refresh(15) }
     }
+    val place = rememberAsk(Manifest.permission.ACCESS_COARSE_LOCATION, "Tap Permissions, then allow Location") { ok -> if (ok) scope.launch { store.refresh(15) } }
     LifecycleResumeEffect(Unit) {
         val job = scope.launch {
             while (true) { store.refresh(15); delay(5 * 60_000L) }
@@ -166,7 +167,7 @@ fun HomeScreen() {
         )
         if (!store.loading) {
             if (spot == null) Pill(if (store.canLocate) "Try again" else "Use my location") {
-                if (store.canLocate) scope.launch { store.refresh(0) } else ask.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                if (store.canLocate) scope.launch { store.refresh(0) } else place()
             } else Pill("Try again") { scope.launch { store.refresh(0) } }
             Text(
                 "Add a city", Modifier.padding(top = 8.dp).clickable(role = Role.Button) { cities = true }.padding(16.dp),
@@ -322,7 +323,7 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
         Alignment.TopCenter,
     ) {
         Column(
-            Modifier.widthIn(max = 560.dp).padding(horizontal = 14.dp)
+            Modifier.sidePadding().widthIn(max = 560.dp).padding(horizontal = 14.dp)
                 .offset { IntOffset(slide.value.roundToInt(), band.pull.roundToInt()) },
         ) {
             Spacer(Modifier.height(top + 342.dp))
@@ -398,7 +399,7 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
     PullSun(fresh, state, Modifier.align(Alignment.TopCenter).padding(top = top)) { band.pull.coerceAtLeast(0f) / dp }
     // The header makes room for it.
     Box(
-        Modifier.align(Alignment.TopCenter).widthIn(max = 560.dp).fillMaxSize().padding(top = top)
+        Modifier.align(Alignment.TopCenter).sidePadding().widthIn(max = 560.dp).fillMaxSize().padding(top = top)
             .graphicsLayer { translationY = band.pull.coerceAtLeast(0f) * .5f },
     ) {
         Box(Modifier.graphicsLayer { translationX = slide.value * .9f; alpha = fade() }) {

@@ -2,8 +2,6 @@ package live.forza.horizon.ui
 
 import android.Manifest
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -96,7 +94,7 @@ fun CitiesPanel(store: Store, scope: CoroutineScope, onPick: (Int) -> Unit, onCl
     var dressing by remember { mutableStateOf<String?>(null) }
     var shift by remember { mutableFloatStateOf(0f) }
     val step = with(LocalDensity.current) { 102.dp.toPx() } // a row and the gap
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+    val ask = rememberAsk(Manifest.permission.ACCESS_COARSE_LOCATION, "Tap Permissions, then allow Location") { ok ->
         if (ok) scope.launch { store.refresh(15) }
     }
     LaunchedEffect(text) {
@@ -169,7 +167,7 @@ fun CitiesPanel(store: Store, scope: CoroutineScope, onPick: (Int) -> Unit, onCl
                 else -> {
                     if (!store.canLocate) Row(
                         Modifier.fillMaxWidth().clip(RoundedRectangle(22.dp)).background(Color.White.copy(.09f))
-                            .clickable(role = Role.Button) { ask.launch(Manifest.permission.ACCESS_COARSE_LOCATION) }.padding(18.dp),
+                            .clickable(role = Role.Button) { ask() }.padding(18.dp),
                         Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
                     ) {
                         Icon(Icons.NavigationArrow, null, Modifier.size(22.dp))

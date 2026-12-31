@@ -236,13 +236,13 @@ private fun MapContent(m: MapModel, weather: Weather, onClose: () -> Unit) = wit
 
         // Shades behind the status bar and the controls.
         Box(Modifier.fillMaxWidth().height(130.dp).background(Brush.verticalGradient(listOf(Color(0xB30B1224), Color.Transparent))))
-        Row(Modifier.statusBarsPadding().fillMaxWidth().padding(14.dp, 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        Row(Modifier.statusBarsPadding().sidePadding().fillMaxWidth().padding(14.dp, 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             Round(Icons.ArrowLeft, "Back") { Feel.tap(); onClose() }
             Text(spot.name, Modifier.weight(1f).padding(start = 4.dp), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
         }
 
         Column(
-            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().widthIn(max = 560.dp).padding(14.dp, 0.dp, 14.dp, 10.dp),
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().sidePadding().widthIn(max = 560.dp).padding(14.dp, 0.dp, 14.dp, 10.dp),
             horizontalAlignment = Alignment.End,
         ) {
             Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), Arrangement.spacedBy(8.dp)) {

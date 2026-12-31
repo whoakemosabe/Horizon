@@ -65,7 +65,7 @@ float3 sky(float x,float y,float2 su,float refl){
  return c;}
 float3 blend(float3 a,float3 b,float t){float A=a.b*(1.-t),B=b.b*t;return float3((a.rg*A+b.rg*B)/max(A+B,.001),A+B);}
 float4 clouds(float2 uv){ // rgb: light from left, from right, cover
- float2 p=float2(mod(uv.x,CS.x),clamp(uv.y,1.,CS.y-1.));
+ float2 p=float2(mod(uv.x,CS.x),clamp(abs(uv.y),1.,CS.y-1.)); // on its side the phone sees higher than the picture: it goes on as a mirror
  float a=smoothstep(.02,.30,cl),b=smoothstep(.30,.62,cl),d=smoothstep(.60,.88,cl);
  float3 v=float3(0);
  if(b<1.)v=cl0.eval(p).rgb*float3(1.,1.,a);

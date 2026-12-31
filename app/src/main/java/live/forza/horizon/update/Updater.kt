@@ -307,8 +307,18 @@ class InstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_PENDING_USER_ACTION ->
-                intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
-                    ?.let { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)?.let { ask ->
+                    // Only Android sends this. Even so, it may open the installer only: no page of this app, and no access to its files.
+                    if (ask.resolveActivity(context.packageManager)?.packageName == context.packageName) {
+                        Updater.state = UpdateState.Failed("Android did not install the update.", (Updater.state as? UpdateState.Installing)?.release)
+                        return
+                    }
+                    ask.removeFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION,
+                    )
+                    context.startActivity(ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
             PackageInstaller.STATUS_SUCCESS -> Updater.state = UpdateState.Idle
             else -> {
                 val release = (Updater.state as? UpdateState.Installing)?.release

@@ -239,7 +239,7 @@ fun Details(card: Card, state: SkyState, from: Rect?, onClose: () -> Unit) = Box
     ) {
         // The page is always laid out at its full size. Only the window onto it grows.
         Column(
-            Modifier.requiredSize(pageWide, pageHigh).graphicsLayer { alpha = ((p - .35f) / .5f).coerceIn(0f, 1f) }.statusBarsPadding(),
+            Modifier.requiredSize(pageWide, pageHigh).graphicsLayer { alpha = ((p - .35f) / .5f).coerceIn(0f, 1f) }.statusBarsPadding().sidePadding(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Row(Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.kyant.shapes.RoundedRectangle
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.launch
 import live.forza.horizon.BuildConfig
 import live.forza.horizon.data.Card
@@ -106,7 +107,7 @@ fun SettingsScreen(open: Boolean, store: Store, onClose: () -> Unit) = AnimatedV
     Column(
         Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF101C36), Color(0xFF0B1224))))
             .pointerInput(Unit) {} // touches stay on this page
-            .statusBarsPadding(),
+            .statusBarsPadding().sidePadding(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Row(Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -152,7 +153,13 @@ private fun MainPage(store: Store, go: (Page) -> Unit) {
         )
     }
     var follows by remember { mutableStateOf(store.canFollow) }
-    val all = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { follows = store.canFollow; if (!follows) Prefs.follow = false }
+    // Stays on when the phone settings open: coming back with the permission completes it.
+    val all = rememberAsk(Manifest.permission.ACCESS_BACKGROUND_LOCATION, "Tap Permissions, Location, then \"Allow all the time\"") { follows = store.canFollow }
+    LifecycleResumeEffect(Unit) {
+        follows = store.canFollow
+        allowed = Notifier.allowed(context)
+        onPauseOrDispose {}
+    }
     // Any change to the notification or alerts takes effect at once.
     LaunchedEffect(
         Prefs.status, Prefs.place, Prefs.minutes, Prefs.anyAlert, Prefs.brief, Prefs.briefAt, Prefs.temp, Prefs.wind, Prefs.clock24,
@@ -189,7 +196,7 @@ private fun MainPage(store: Store, go: (Page) -> Unit) {
             "Follow my location", Prefs.follow && follows, "Also when the app is closed. Choose \"Allow all the time\" when Android asks",
         ) { on ->
             Prefs.follow = on
-            if (on && !store.canFollow) all.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+            if (on && !store.canFollow) all()
         }
         Toggle("Daily summary", Prefs.brief, "One notification with the day ahead. In the evening it tells about tomorrow") {
             Prefs.brief = it
