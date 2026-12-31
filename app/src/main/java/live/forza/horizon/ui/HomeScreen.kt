@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -61,15 +62,19 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -88,6 +93,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.shapes.Capsule
@@ -154,8 +160,15 @@ fun HomeScreen() {
     val state = remember { mutableStateOf<SkyState?>(null) }
     if (spot != null && weather != null) {
         val s = state.value ?: SkyState(spot, weather).also { state.value = it }
-        WeatherScreen(s, store, settings || map || opened != null, { cities = true }, { map = true }, { opened = it }) { settings = true }
-        opened?.let { c -> key(c) { Details(c, s, s.cards[1 + c.ordinal]) { opened = null } } }
+        val density = LocalDensity.current.density
+        val sheet = remember { Sheet(scope, density) }
+        val backdrop = rememberLayerBackdrop()
+        WeatherScreen(s, store, settings || map || opened != null && sheet.covers, backdrop, { if (opened == null) 0f else sheet.lift }, { cities = true }, { map = true }, { opened = it }) { settings = true }
+        opened?.let { c ->
+            key(c) {
+                SheetCard(sheet, c.title, s.spot.name, WindowInsets.statusBars.asPaddingValues().calculateTopPadding(), backdrop, { opened = null }) { Details(c, s) }
+            }
+        }
     } else Column(
         Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF0B1A3C), Color(0xFF2B4C77)))).padding(28.dp),
         Arrangement.Center, Alignment.CenterHorizontally,
@@ -182,7 +195,7 @@ fun HomeScreen() {
 }
 
 @Composable
-private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCities: () -> Unit, openMap: () -> Unit, openCard: (Card) -> Unit, openSettings: () -> Unit) =
+private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, backdrop: LayerBackdrop, lift: () -> Float, openCities: () -> Unit, openMap: () -> Unit, openCard: (Card) -> Unit, openSettings: () -> Unit) =
     BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF0A1428))) {
     val dp = LocalDensity.current.density
     val screen = maxHeight
@@ -194,7 +207,6 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
     val scope = rememberCoroutineScope()
     val fresh = remember { Refresh(store, scope) }
     val band = remember { RubberBand(scope, { screen.value * dp * .6f }) { pull -> fresh.release(pull / dp) * dp }.also { fresh.settle = it::settle } }
-    val backdrop = rememberLayerBackdrop()
     val calm = Prefs.calm
     val sharing = rememberSharing()
     val context = LocalContext.current
@@ -288,6 +300,25 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
     ) { SkyView(state, Prefs.detail / 100f) }
     if (!calm) Canvas(Modifier.fillMaxSize()) { state.tick; state.precip.drawFalling(state, this) }
 
+    // Behind an open card the page steps back and goes out of focus. The sky stays as it is.
+    var soft by remember { mutableStateOf<Pair<Int, BlurEffect?>>(0 to null) }
+    Box(
+        Modifier.fillMaxSize().graphicsLayer {
+            val back = lift()
+            if (back == 0f) return@graphicsLayer
+            alpha = 1 - .35f * back
+            if (calm) return@graphicsLayer
+            scaleX = 1 - .06f * back
+            scaleY = scaleX
+            transformOrigin = TransformOrigin(.5f, .3f)
+            // Not on a slow phone. A new blur only for a step that can be seen.
+            if (Prefs.detail >= 52) {
+                val step = (back * 7).roundToInt()
+                if (soft.first != step) soft = step to if (step == 0) null else (step * 1.3f * dp).let { BlurEffect(it, it, TileMode.Decal) }
+                renderEffect = soft.second
+            }
+        },
+    ) {
     val edge = remember { RuntimeShader(EDGE_AGSL) }
     Box(
         Modifier
@@ -352,6 +383,8 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
                     if (rise.value == 0f) rise.snapTo(24f + row * 26f)
                     rise.animateTo(0f, spring(.78f, (150f - row * 9f).coerceAtLeast(80f)))
                 }
+                // A card that opens lights up for a moment.
+                val glow = remember { Animatable(0f) }
                 Box(
                     modifier
                         .padding(bottom = 12.dp)
@@ -365,7 +398,15 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
                         .glass(backdrop, lens = true)
                         // Warnings and updates are not for sharing.
                         .then(if (id <= 0 || id >= 100) Modifier else Modifier.holdToShare(sharing, id))
-                        .then(if (onClick == null) Modifier else Modifier.clickable(null, null, onClickLabel = "Open", role = Role.Button) { Feel.tap(); onClick() }),
+                        .then(if (onClick == null) Modifier else Modifier.clickable(null, null, onClickLabel = "Open", role = Role.Button) {
+                            Feel.tap()
+                            scope.launch { glow.snapTo(.24f); glow.animateTo(0f, tween(420)) }
+                            onClick()
+                        })
+                        .drawWithContent {
+                            drawContent()
+                            if (glow.value > 0) drawRoundRect(Color.White.copy(glow.value), cornerRadius = CornerRadius(26.dp.toPx()))
+                        },
                 ) {
                     content()
                     ShareButton(sharing, id, Modifier.align(Alignment.Center)) { Feel.tap(); scope.launch { sharing.send(context, id, state, credit(Card.entries.getOrNull(id - 1), state)) } }
@@ -423,6 +464,7 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, openCi
                 Alignment.Center,
             ) { Icon(icon, label, Modifier.size(22.dp)) }
         }
+    }
     }
 }
 

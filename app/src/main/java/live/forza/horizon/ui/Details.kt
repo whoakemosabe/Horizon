@@ -1,35 +1,24 @@
 package live.forza.horizon.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,25 +26,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -64,14 +48,11 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.util.lerp
 import com.kyant.shapes.RoundedRectangle
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlinx.coroutines.launch
 import live.forza.horizon.data.Card
 import live.forza.horizon.data.Hour
 import live.forza.horizon.data.Prefs
@@ -208,67 +189,20 @@ fun metrics(card: Card, w: Weather, now: Double): List<Metric> {
     }
 }
 
-/** A card grown to a full page. It starts exactly where the card is, and goes back there. */
+/** What a card shows when it is open: the weather of one thing, hour by hour and day by day. */
 @Composable
-fun Details(card: Card, state: SkyState, from: Rect?, onClose: () -> Unit) = BoxWithConstraints(Modifier.fillMaxSize()) {
-    val dp = LocalDensity.current.density
-    val pageWide = maxWidth
-    val pageHigh = maxHeight
-    val full = Rect(0f, 0f, maxWidth.value * dp, maxHeight.value * dp)
-    val start = from ?: Rect(full.width * .1f, full.height * .5f, full.width * .9f, full.height * .8f)
-    val open = remember { Animatable(0f) }
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) { open.animateTo(1f, spring(.86f, 330f)) }
-    fun close() { scope.launch { open.animateTo(0f, spring(1f, 520f)); onClose() } }
-    BackHandler { close() }
-
-    val p = open.value
-    val left = lerp(start.left, 0f, p)
-    val top = lerp(start.top, 0f, p)
-    val wide = lerp(start.width, full.width, p).coerceAtLeast(1f)
-    val high = lerp(start.height, full.height, p).coerceAtLeast(1f)
-    Box(Modifier.fillMaxSize().background(Color.Black.copy((p * .5f).coerceIn(0f, .5f))).pointerInput(Unit) {})
-    Box(
-        Modifier
-            .offset { IntOffset(left.roundToInt(), top.roundToInt()) }
-            .size((wide / dp).dp, (high / dp).dp)
-            .graphicsLayer { alpha = (p * 5).coerceIn(0f, 1f) }
-            .clip(RoundedRectangle((26 * (1 - p)).coerceAtLeast(0f).dp))
-            .background(Brush.verticalGradient(listOf(Color(0xFF1B2B50), Color(0xFF0B1224)))),
-        Alignment.TopCenter,
-    ) {
-        // The page is always laid out at its full size. Only the window onto it grows.
-        Column(
-            Modifier.requiredSize(pageWide, pageHigh).graphicsLayer { alpha = ((p - .35f) / .5f).coerceIn(0f, 1f) }.statusBarsPadding().sidePadding(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Row(Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(48.dp).clip(RoundedRectangle(24.dp)).clickable(role = Role.Button) { Feel.tap(); close() }, Alignment.Center) {
-                    Icon(Icons.ArrowLeft, "Back", Modifier.size(22.dp))
-                }
-                Text(card.title, Modifier.padding(start = 6.dp).weight(1f), fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
-                Text(state.spot.name, Modifier.padding(end = 12.dp), color = Soft)
-            }
-            Column(
-                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(16.dp, 4.dp, 16.dp, 28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Column(Modifier.widthIn(max = 528.dp), Arrangement.spacedBy(14.dp)) {
-                    if (card == Card.Sun) SunPage(state)
-                    else if (card == Card.Aurora) Store.get(LocalContext.current).aurora[state.spot.id]?.let { AuroraPage(it, state) }
-                    else {
-                        val all = remember(card, state.weather) { metrics(card, state.weather, state.now) }
-                        for (m in all) MetricPage(m, state, titled = all.size > 1)
-                    }
-                    state.weather.measured?.takeIf { card in setOf(Card.Wind, Card.Humidity, Card.Pressure, Card.Feels) }?.let {
-                        Text(
-                            "Now is measured at ${it.name}, ${clock(it.time, state.weather.offset)}. The hours after that are the forecast.",
-                            color = Soft, fontSize = 13.sp, lineHeight = 18.sp,
-                        )
-                    }
-                }
-            }
-        }
+fun Details(card: Card, state: SkyState) = Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    if (card == Card.Sun) SunPage(state)
+    else if (card == Card.Aurora) Store.get(LocalContext.current).aurora[state.spot.id]?.let { AuroraPage(it, state) }
+    else {
+        val all = remember(card, state.weather) { metrics(card, state.weather, state.now) }
+        for (m in all) MetricPage(m, state, titled = all.size > 1)
+    }
+    state.weather.measured?.takeIf { card in setOf(Card.Wind, Card.Humidity, Card.Pressure, Card.Feels) }?.let {
+        Text(
+            "Now is measured at ${it.name}, ${clock(it.time, state.weather.offset)}. The hours after that are the forecast.",
+            color = Soft, fontSize = 13.sp, lineHeight = 18.sp,
+        )
     }
 }
 
