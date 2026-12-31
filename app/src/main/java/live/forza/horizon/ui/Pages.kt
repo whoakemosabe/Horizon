@@ -116,16 +116,19 @@ internal class Span(val name: String, val first: String, val last: String, val b
 
 /** A row for each day, with a bar from midnight to midnight. */
 @Composable
-internal fun Spans(first: String, last: String, color: Color, rows: List<Span>) = Panel {
-    Row(Modifier.padding(bottom = 4.dp), Arrangement.spacedBy(10.dp)) {
-        Text("", Modifier.width(52.dp))
-        Text(first, Modifier.width(54.dp), color = Soft, fontSize = 13.sp, textAlign = TextAlign.End, maxLines = 1)
+internal fun Spans(first: String, last: String, color: Color, rows: List<Span>) = Panel(chart = true) {
+    val name = 52.dp.text()
+    // A clock with AM and PM needs more room.
+    val time = (if (Prefs.clock24) 48.dp else 70.dp).text()
+    Row(Modifier.padding(bottom = 4.dp), Arrangement.spacedBy(8.dp)) {
+        Text("", Modifier.width(name))
+        Text(first, Modifier.width(time), color = Soft, fontSize = 13.sp, textAlign = TextAlign.End, softWrap = false)
         Box(Modifier.weight(1f))
-        Text(last, Modifier.width(54.dp), color = Soft, fontSize = 13.sp, maxLines = 1)
+        Text(last, Modifier.width(time), color = Soft, fontSize = 13.sp, softWrap = false)
     }
-    for (row in rows) Row(Modifier.height(42.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-        Text(row.name, Modifier.width(52.dp), fontWeight = FontWeight.Medium, maxLines = 1)
-        Text(row.first, Modifier.width(54.dp), textAlign = TextAlign.End, maxLines = 1)
+    for (row in rows) Row(Modifier.height(42.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        Text(row.name, Modifier.width(name), fontWeight = FontWeight.Medium, softWrap = false)
+        Text(row.first, Modifier.width(time), textAlign = TextAlign.End, softWrap = false)
         Canvas(Modifier.weight(1f).height(6.dp)) {
             val r = CornerRadius(size.height / 2)
             drawRoundRect(Color.White.copy(.14f), cornerRadius = r)
@@ -135,7 +138,7 @@ internal fun Spans(first: String, last: String, color: Color, rows: List<Span>) 
                 drawRoundRect(color, Offset(a, 0f), Size((c - a).coerceAtLeast(size.height), size.height), r)
             }
         }
-        Text(row.last, Modifier.width(54.dp), maxLines = 1)
+        Text(row.last, Modifier.width(time), softWrap = false)
     }
 }
 
@@ -162,6 +165,12 @@ internal fun wetLine(hours: List<Hour>, offset: Int): String {
     }
 }
 
+private fun isNow(h: Hour, now: Double) = h.time > now - 1800 && h.time < now + 1800
+
+/** The hour with the most wind and where it comes from. The hour that it is now has the wind of the Wind card, which can be measured. */
+internal fun strongest(w: Weather, hours: List<Hour>, now: Double): Pair<Hour, Float?> =
+    hours.maxBy { w.gustAt(it.time.toDouble(), now) }.let { it to if (isNow(it, now)) w.windFrom else it.from }
+
 /** A day, or the next 24 hours: everything on one time line, and one finger reads it all. [day] is null for the 24 hours. */
 @Composable
 internal fun HoursPage(state: SkyState, day: Day?) {
@@ -171,7 +180,7 @@ internal fun HoursPage(state: SkyState, day: Day?) {
         if (day == null) w.hours.filter { it.time > now - 1800 && it.time < now + 24.6 * 3600 } else w.hours.filter { it.time in day.start..day.start + 86400 }
     }
     if (hours.size < 3) return
-    val within = if (day == null) hours else hours.dropLast(1)
+    val within = if (day == null) hours else hours.filter { it.time < day.start + 86400 }
     val feels = within.map { w.feelsAt(it.time.toDouble(), now) }
     val code = day?.code ?: within.maxOf { it.code }
     val high = day?.high ?: within.maxOf { w.tempAt(it.time.toDouble(), now) }
@@ -179,18 +188,15 @@ internal fun HoursPage(state: SkyState, day: Day?) {
     Headline(degrees(high), "", wetLine(within, w.offset), soft = degrees(low)) {
         Image(painterResource(codeIcon(code, false)), codeLabel(code, false), Modifier.size(64.dp))
     }
-    Panel { Lanes(state, hours, within) }
-    // The hour that it is now has the wind of the Wind card, which can be measured.
-    fun isNow(t: Long) = t > now - 1800 && t < now + 1800
-    val top = within.maxBy { w.gustAt(it.time.toDouble(), now) }
-    val from = if (isNow(top.time)) w.windFrom else top.from
+    Panel(chart = true) { Lanes(state, hours, within) }
+    val (top, from) = strongest(w, within, now)
     // After sunset the next day is the one that counts.
     val light = day ?: w.day(now).let { d -> if (now > d.sunset) w.days.getOrNull(w.days.indexOf(d) + 1) ?: d else d }
-    val length = (light.sunset - light.sunrise).coerceAtLeast(0)
+    val length = if (light.turns) light.sunset - light.sunrise else 0
     val uv = within.maxOf { it.uv }.roundToInt()
     Facts(buildList {
         add("Feels like" to if (degrees(feels.min()) == degrees(feels.max())) degrees(feels.min()) else "${degrees(feels.min())} to ${degrees(feels.max())}")
-        add("Strongest wind" to (if (isNow(top.time)) "Now" else clock(top.time.toDouble(), w.offset)) + (from?.let { ", from the ${compassName(it)}" } ?: ""))
+        add("Strongest wind" to (if (isNow(top, now)) "Now" else clock(top.time.toDouble(), w.offset)) + (from?.let { ", from the ${compassName(it)}" } ?: ""))
         add("Clouds" to "${within.map { it.cloud }.average().roundToInt()}%")
         if (uv >= 3) add("UV index" to "$uv, use sunscreen")
         if (length > 0) add((if (day == null && light !== w.days.first()) "Daylight tomorrow" else "Daylight") to "${clock(light.sunrise.toDouble(), w.offset)} to ${clock(light.sunset.toDouble(), w.offset)}, ${length / 3600} h ${length % 3600 / 60} min")
@@ -394,13 +400,23 @@ internal fun MoonPage(state: SkyState) {
 internal fun SunPage(state: SkyState) {
     val w = state.weather
     val today = w.days.first()
-    fun long(d: Day) = d.sunset - d.sunrise
-    val s = long(today).coerceAtLeast(0)
-    val change = w.days.getOrNull(1)?.let { long(it) - long(today) } ?: 0
+    val next = w.days.getOrNull(1)
+    fun up(d: Day) = Sun.height(state.spot, d.start + 43200.0) > 0
+    fun long(d: Day) = if (d.turns) d.sunset - d.sunrise else if (up(d)) 86400L else 0L
+    val s = long(today)
+    val change = next?.let { long(it) - s } ?: 0
     val how = (abs(change) / 60).let { if (it == 0L) "${abs(change)} seconds" else "$it min ${abs(change) % 60} s" }
-    Headline("${s / 3600} h ${s % 3600 / 60} min", "", if (abs(change) < 20) "Tomorrow is as long as today." else "Tomorrow is $how ${if (change > 0) "longer" else "shorter"}.")
+    Headline(
+        if (today.turns) "${s / 3600} h ${s % 3600 / 60} min" else "${s / 3600} h", if (today.turns) "" else "of daylight",
+        when {
+            !today.turns && next?.turns != true -> if (up(today)) "The sun does not set." else "The sun does not rise."
+            abs(change) < 20 -> "Tomorrow is as long as today."
+            else -> "Tomorrow is $how ${if (change > 0) "longer" else "shorter"}."
+        },
+    )
     Spans("Rises", "Sets", Warm, w.days.map { d ->
-        Span(d.name, clock(d.sunrise.toDouble(), w.offset), clock(d.sunset.toDouble(), w.offset), listOf((d.sunrise - d.start) / 86400f..(d.sunset - d.start) / 86400f))
+        if (d.turns) Span(d.name, clock(d.sunrise.toDouble(), w.offset), clock(d.sunset.toDouble(), w.offset), listOf((d.sunrise - d.start) / 86400f..(d.sunset - d.start) / 86400f))
+        else Span(d.name, "\u2013", "\u2013", if (up(d)) listOf(0f..1f) else emptyList())
     })
-    About("The bar is the whole day, from midnight to midnight, and it is bright from sunrise to sunset.")
+    About("The bar is the whole day, from midnight to midnight, and it is bright from sunrise to sunset." + if (w.days.any { !it.turns }) " A dash means that the sun does not rise or set that day." else "")
 }

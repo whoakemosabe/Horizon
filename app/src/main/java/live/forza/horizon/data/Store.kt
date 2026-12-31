@@ -16,6 +16,13 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.Locale
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -34,13 +41,6 @@ import live.forza.horizon.BuildConfig
 import live.forza.horizon.notify.Notifier
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
-import java.util.Locale
-import kotlin.coroutines.resume
 
 /** The saved places and their weather. Kept on the phone, so the app opens with the last forecast. */
 class Store private constructor(val context: Context) {
@@ -85,7 +85,7 @@ class Store private constructor(val context: Context) {
     }.getOrNull()
 
     private fun put(s: Spot, found: Pair<Weather, Aurora?>) {
-        weather[s.id] = found.first
+        found.first.at(System.currentTimeMillis() / 1000.0)?.let { weather[s.id] = it }
         own.launch { withContext(Dispatchers.IO) { savedSea(s) }?.takeIf { still(s) }?.let { sea[s.id] = it } }
         found.second?.let { aurora[s.id] = it }
     }
@@ -95,6 +95,12 @@ class Store private constructor(val context: Context) {
             val found = withContext(Dispatchers.IO) { read(s) } ?: continue
             if (weather[s.id] == null && still(s)) put(s, found)
         }
+    }
+
+    /** Without a connection a forecast gets old: yesterday goes, and now moves on. */
+    private fun age() {
+        val now = System.currentTimeMillis() / 1000.0
+        for ((id, w) in weather.toMap()) w.at(now).let { if (it == null) weather.remove(id) else if (it !== w) weather[id] = it }
     }
 
     /** False when the place has moved since [s] was asked for. */
@@ -149,6 +155,7 @@ class Store private constructor(val context: Context) {
      * last known place gets its weather in the meantime. A new place comes in by itself, see [find].
      */
     suspend fun refresh(olderThan: Int, locate: Boolean = true, only: Spot? = null) {
+        age()
         if (busy) return
         busy = true
         loads++
@@ -198,7 +205,9 @@ class Store private constructor(val context: Context) {
         try {
             val known = known(s)
             val age = if (known) withContext(Dispatchers.IO) { System.currentTimeMillis() - seaFile(s).lastModified() } else Long.MAX_VALUE
-            if (age < if (sea[s.id] != null) 3 * 3600_000L else 30 * 86400_000L) return
+            // At the start the saved one may still be on its way.
+            val have = sea[s.id] ?: if (known) withContext(Dispatchers.IO) { savedSea(s) }?.also { if (still(s)) sea[s.id] = it } else null
+            if (age < if (have != null) 3 * 3600_000L else 30 * 86400_000L) return
             val json = withContext(Dispatchers.IO) { get("$SEA&latitude=${s.lat}&longitude=${s.lon}", wait = 6_000) }
             val found = withContext(Dispatchers.IO) { Sea.parse(json, s, System.currentTimeMillis()) }
             ready.join()

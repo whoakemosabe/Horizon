@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
@@ -88,6 +89,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -109,6 +111,7 @@ import live.forza.horizon.data.Card
 import live.forza.horizon.data.Prefs
 import live.forza.horizon.data.Store
 import live.forza.horizon.data.Sun
+import live.forza.horizon.data.ago
 import live.forza.horizon.data.clock
 import live.forza.horizon.data.codeLabel
 import live.forza.horizon.data.date
@@ -169,7 +172,7 @@ fun HomeScreen() {
         val density = LocalDensity.current.density
         val sheet = remember { Sheet(scope, density) }
         val backdrop = rememberLayerBackdrop()
-        WeatherScreen(s, store, settings || map || opened != null && sheet.covers, backdrop, { if (opened == null) 0f else sheet.lift }, { cities = true }, { map = true }, { c, d, l -> line = l; day = d; opened = c }) { settings = true }
+        Readable { WeatherScreen(s, store, settings || map || opened != null && sheet.covers, backdrop, { if (opened == null) 0f else sheet.lift }, { cities = true }, { map = true }, { c, d, l -> line = l; day = d; opened = c }) { settings = true } }
         opened?.let { c ->
             val days = s.weather.days
             val ofDay = c == Card.Days
@@ -225,9 +228,10 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, backdr
     val context = LocalContext.current
 
     val collapse = 190 * dp
+    val extra = more()
     fun progress() = smooth(0f, collapse, scroll.value.toFloat())
 
-    state.shore = (top + 336.dp) / screen
+    state.shore = (top + (336 + more() * 48).dp) / screen
     Tilt(state, on = !calm && !hidden)
     LaunchedEffect(state, calm, hidden) {
         // Nothing to draw while Settings covers the sky.
@@ -296,9 +300,18 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, backdr
             Feel.land()
             slide.snapTo(dir * wide * .42f)
         } else state.show(s, w)
-        slide.animateTo(0f, spring(.85f, 210f))
+        slide.animateTo(0f, spring(if (calm) 1f else .85f, 210f))
     }
-    val drag = rememberDraggableState { d -> scope.launch { slide.snapTo(slide.value + d * .8f) } }
+    // While the old city leaves, a finger only counts how far it goes. Letting go then turns once more.
+    fun leaving() = store.spot?.let { it.id != state.spot.id && store.weather[it.id] != null } == true
+    var pulled by remember { mutableFloatStateOf(0f) }
+    var held by remember { mutableStateOf(false) }
+    val drag = rememberDraggableState { d ->
+        pulled += d
+        if (!leaving()) scope.launch { slide.snapTo(slide.value + d) }
+    }
+    // With reduced motion a city fades but does not slide, unless a finger moves it.
+    fun shift() = if (calm && !held) 0f else slide.value
 
     // Only the sky is in the backdrop, so the glass never blurs itself.
     Box(
@@ -346,13 +359,15 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, backdr
             }
             .draggable(
                 drag, Orientation.Horizontal, enabled = store.spots.size > 1,
+                onDragStarted = { pulled = 0f; held = true },
                 onDragStopped = { v ->
-                    val aim = slide.value + v * .12f
+                    held = false
+                    val aim = pulled + v * .12f
                     val next = store.index + if (aim < 0) 1 else -1
-                    if (abs(aim) > wide * .26f && next in store.spots.indices && store.weather[store.spots[next].id] != null) {
+                    if (abs(aim) > wide * .3f && next in store.spots.indices && store.weather[store.spots[next].id] != null) {
                         speed = v
                         store.index = next
-                    } else slide.animateTo(0f, spring(.8f, 210f), v)
+                    } else if (!leaving()) slide.animateTo(0f, spring(if (calm) 1f else .8f, 210f), v)
                 },
             )
             // Cards blur and fade as they pass under the header.
@@ -368,9 +383,9 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, backdr
     ) {
         Column(
             Modifier.sidePadding().widthIn(max = 560.dp).padding(horizontal = 14.dp)
-                .offset { IntOffset(slide.value.roundToInt(), band.pull.roundToInt()) },
+                .offset { IntOffset(shift().roundToInt(), band.pull.roundToInt()) },
         ) {
-            Spacer(Modifier.height(top + 342.dp))
+            Spacer(Modifier.height(top + (342 + more() * 48).dp))
             // It is chosen when the app opens, for another city, or while the page is at its top: never under a finger.
             var first by remember { mutableStateOf(lead(state.weather, state.spot, state.now, store.aurora[state.spot.id])) }
             var chosen by remember { mutableStateOf(state.spot.id) }
@@ -383,7 +398,7 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, backdr
             }
             val rows = cardRows((if (Prefs.smart) Prefs.order.leading(first) else Prefs.order).filter {
                 // In summer the nights are too light, and outside Iceland there is no forecast for it.
-                it !in Prefs.hidden && (it != Card.Aurora || store.aurora[state.spot.id]?.nights(state.now)?.isNotEmpty() == true) && (it != Card.Sea || store.sea[state.spot.id] != null)
+                it !in Prefs.hidden && (it != Card.Aurora || store.aurora[state.spot.id]?.nights(state.now)?.isNotEmpty() == true) && (it != Card.Sea || store.sea[state.spot.id]?.now(state.now) != null)
             })
 
             val turns = rows.flatten().filter { it in opens }
@@ -438,13 +453,13 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, backdr
                 key(cards.joinToString()) {
                     if (!cards[0].small) Glass(1 + cards[0].ordinal, row, onClick = { openCard(cards[0], 0, turns) }.takeIf { cards[0] in opens }) { CardContent(cards[0], state, openMap) { openCard(Card.Days, it, turns) } }
                     else Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        for (c in cards) Glass(1 + c.ordinal, row, Modifier.weight(1f).height(184.dp), { openCard(c, 0, turns) }.takeIf { c in opens }) { CardContent(c, state, openMap) {} }
+                        for (c in cards) Glass(1 + c.ordinal, row, Modifier.weight(1f).height((184 + (LocalDensity.current.fontScale - 1).coerceAtLeast(0f) * 80).dp), { openCard(c, 0, turns) }.takeIf { c in opens }) { CardContent(c, state, openMap) {} }
                     }
                 }
             }
             val age = ((state.now - state.weather.fetched / 1000) / 60).toInt().coerceAtLeast(0)
             Text(
-                store.problem ?: if (store.loading) "Updating" else "Forecast by Open-Meteo, updated " + if (age < 1) "just now" else "$age min ago",
+                store.problem?.let { if (it.endsWith("the last forecast.")) it.dropLast(1) + ", updated ${ago(age)}." else it } ?: if (store.loading) "Updating" else "Forecast by Open-Meteo, updated " + ago(age),
                 Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp, bottom = 24.dp + bottom),
                 color = Soft, fontSize = 13.sp, textAlign = TextAlign.Center,
             )
@@ -458,16 +473,20 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, backdr
         Modifier.align(Alignment.TopCenter).sidePadding().widthIn(max = 560.dp).fillMaxSize().padding(top = top)
             .graphicsLayer { translationY = band.pull.coerceAtLeast(0f) * .5f },
     ) {
-        Box(Modifier.graphicsLayer { translationX = slide.value * .9f; alpha = fade() }) {
+        Box(Modifier.graphicsLayer { translationX = shift() * .9f; alpha = fade() }) {
             Hero(state, ::progress, { scroll.value.toFloat() }, { band.pull.coerceAtLeast(0f) })
         }
         if (store.spots.size > 1) Row(
-            Modifier.padding(start = 22.dp).graphicsLayer { translationY = 50 * dp; alpha = 1 - smooth(0f, .4f, progress()) },
-            Arrangement.spacedBy(6.dp),
+            Modifier.padding(start = 22.dp).graphicsLayer { translationY = (50 + extra * 16) * dp; alpha = 1 - smooth(0f, .4f, progress()) },
+            Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
         ) {
-            store.spots.indices.forEach { i ->
-                val w by animateDpAsState(if (i == store.index) 18.dp else 6.dp, spring(.55f, 500f), label = "dot")
-                Box(Modifier.size(w, 6.dp).background(Color.White.copy(if (i == store.index) 1f else .38f), Capsule()))
+            // With many cities only the ones around this one show, and a small dot says that there are more.
+            val from = (store.index - DOTS / 2).coerceIn(0, (store.spots.size - DOTS).coerceAtLeast(0))
+            val shown = from..minOf(from + DOTS - 1, store.spots.lastIndex)
+            for (i in shown) key(i) {
+                val more = i == shown.first && i > 0 || i == shown.last && i < store.spots.lastIndex
+                val w by animateDpAsState(if (i == store.index) 18.dp else if (more) 4.dp else 6.dp, spring(if (calm) 1f else .55f, 500f), label = "dot")
+                Box(Modifier.size(w, if (more) 4.dp else 6.dp).background(Color.White.copy(if (i == store.index) 1f else .38f), Capsule()))
             }
         }
         Row(Modifier.align(Alignment.TopEnd).padding(14.dp, 8.dp), Arrangement.spacedBy(8.dp)) {
@@ -482,6 +501,10 @@ private fun WeatherScreen(state: SkyState, store: Store, hidden: Boolean, backdr
     }
     }
 }
+
+/** How much larger the text is than normal: 0 to .3. The lines at the top need that much more room. */
+@Composable
+private fun more() = (LocalDensity.current.fontScale - 1).coerceAtLeast(0f)
 
 /** Small cards that follow each other share a row. */
 private fun cardRows(cards: List<Card>): List<List<Card>> = buildList {
@@ -510,6 +533,8 @@ private fun CardContent(card: Card, state: SkyState, openMap: () -> Unit, openDa
     Card.Visibility -> VisibilityCard(state)
     Card.Tips -> TipsCard(state)
 }
+
+private const val DOTS = 9
 
 /** Fades out above b and blurs on the way, so cards melt under the header. */
 @Language("AGSL")
@@ -542,6 +567,7 @@ private fun Hero(state: SkyState, progress: () -> Float, scroll: () -> Float, pu
         },
     )
     var width by remember { mutableStateOf(0) }
+    val extra = more()
     val dragging by remember(state) { derivedStateOf { state.ahead > .08f } }
     val temp by remember(state) {
         derivedStateOf { state.weather.tempAt(state.time, state.now).let { if (dragging) fineDegrees(it) else degrees(it) } }
@@ -550,8 +576,9 @@ private fun Hero(state: SkyState, progress: () -> Float, scroll: () -> Float, pu
 
     Text(
         state.spot.name,
-        Modifier.padding(start = 22.dp).graphicsLayer { translationY = lerp(17f, 9f, progress()) * dp },
-        fontSize = 22.sp, fontWeight = FontWeight.SemiBold, style = glow, maxLines = 1,
+        // The two buttons are beside it.
+        Modifier.padding(start = 22.dp, end = 128.dp).graphicsLayer { translationY = lerp(17f, 9f - extra * 14, progress()) * dp },
+        autoSize = TextAutoSize.StepBased(16.sp, 22.sp, .5.sp), fontWeight = FontWeight.SemiBold, style = glow, maxLines = 1, overflow = TextOverflow.Ellipsis,
     )
     // Two weights of the same number cross-fade, so it stays readable when small.
     for (weight in listOf(FontWeight.Light, FontWeight.SemiBold)) {
@@ -608,7 +635,7 @@ private fun Hero(state: SkyState, progress: () -> Float, scroll: () -> Float, pu
     for ((i, line) in lines.withIndex()) Text(
         line,
         Modifier.padding(start = 22.dp).graphicsLayer {
-            translationY = (265 + i * 25 + pull() / dp * (.40f + i * .04f)) * dp - scroll() * .5f
+            translationY = (265 + extra * 12 + i * (25 + extra * 14) + pull() / dp * (.40f + i * .04f)) * dp - scroll() * .5f
             alpha = 1 - smooth(0f, .45f, progress())
         },
         color = Color.White.copy(if (i == 2) .80f else .93f), fontSize = if (i == 2) 13.sp else 16.sp, fontWeight = FontWeight.Medium, style = glow, maxLines = 1,
@@ -626,7 +653,8 @@ private fun RollingNumber(text: String, weight: FontWeight) = Row {
             AnimatedContent(
                 ch,
                 transitionSpec = {
-                    (slideInVertically(spring(.75f, 260f, IntOffset(1, 1))) { it / 2 } + fadeIn(tween(180)))
+                    if (Prefs.calm) fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                    else (slideInVertically(spring(.75f, 260f, IntOffset(1, 1))) { it / 2 } + fadeIn(tween(180)))
                         .togetherWith(slideOutVertically(spring(1f, 300f)) { -it / 2 } + fadeOut(tween(140)))
                 },
                 label = "digit",

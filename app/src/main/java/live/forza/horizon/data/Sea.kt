@@ -10,6 +10,9 @@ class Sea(
 ) {
     fun at(time: Long): Float? = waves[time]
 
+    /** The height at this moment. Null when the forecast is over. */
+    fun now(time: Double): Float? = if (time - fetched / 1000.0 < 90 * 60) height else waves[Math.round(time / 3600) * 3600]
+
     companion object {
         /** Null when there is no open sea here: inland, or deep in a fjord. */
         fun parse(json: String, spot: Spot, fetched: Long): Sea? {

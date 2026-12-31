@@ -200,8 +200,8 @@ fun MapScreen(open: Boolean, spot: Spot, weather: Weather, warnings: List<Warnin
     DisposableEffect(Unit) { onDispose { held.model?.page?.close(); held.model = null } }
     AnimatedVisibility(
         open,
-        enter = slideInVertically(spring(.9f, 380f)) { it / 8 } + fadeIn(),
-        exit = slideOutVertically(spring(1f, 420f)) { it / 8 } + fadeOut(),
+        enter = if (Prefs.calm) fadeIn() else slideInVertically(spring(.9f, 380f)) { it / 8 } + fadeIn(),
+        exit = if (Prefs.calm) fadeOut() else slideOutVertically(spring(1f, 420f)) { it / 8 } + fadeOut(),
     ) { held.model?.let { MapContent(it, weather, onClose) } }
 }
 

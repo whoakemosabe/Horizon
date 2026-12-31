@@ -35,10 +35,10 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -61,6 +61,7 @@ import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
@@ -98,6 +99,9 @@ class Sheet(private val scope: CoroutineScope, private val dp: Float) {
     private var moving by mutableStateOf(false)
     private var job: Job? = null
     private var high = false
+    /** On its way out. A touch catches it. */
+    var leaving by mutableStateOf(false)
+        private set
 
     /** The first stop is the same for every card, so it stays in place when another one slides in. */
     private val usual get() = screen * PART
@@ -109,7 +113,7 @@ class Sheet(private val scope: CoroutineScope, private val dp: Float) {
     /** Nothing behind it can be seen, so nothing there has to move. */
     val covers by derivedStateOf { !moving && rise > 0 && rise >= roof - dp }
 
-    fun reset() { job?.cancel(); rise = 0f; tall = 0f; moving = false; high = false }
+    fun reset() { job?.cancel(); rise = 0f; tall = 0f; moving = false; high = false; leaving = false }
 
     /** Another content can need another height. The card stays at the stop where it was, unless a finger holds it. */
     fun refit(gone: () -> Unit) {
@@ -121,6 +125,7 @@ class Sheet(private val scope: CoroutineScope, private val dp: Float) {
     /** Follows the finger. [dy] is positive when it goes down. Past the top it gives a little. */
     fun drag(dy: Float) {
         job?.cancel()
+        leaving = false
         moving = true
         val before = rise
         rise = (rise - if (rise > full || rise == full && dy < 0) dy * .22f else dy).coerceIn(0f, full + 40 * dp)
@@ -128,7 +133,7 @@ class Sheet(private val scope: CoroutineScope, private val dp: Float) {
     }
 
     /** Follows the back gesture, without any feedback of its own. */
-    fun hold(at: Float) { job?.cancel(); moving = true; rise = at }
+    fun hold(at: Float) { job?.cancel(); moving = true; leaving = false; rise = at }
 
     /** Lets go with a speed in pixels per second, positive down. A flick goes one stop on, a hard one down closes. */
     fun release(v: Float, gone: () -> Unit) {
@@ -145,6 +150,7 @@ class Sheet(private val scope: CoroutineScope, private val dp: Float) {
     fun to(aim: Float, v: Float = 0f, felt: Boolean = false, gone: () -> Unit) {
         job?.cancel()
         moving = true
+        leaving = aim == 0f
         if (aim > 0 && part < full) high = aim > part + 1
         job = scope.launch {
             var told = !felt || aim == 0f || abs(rise - aim) < 2 * dp
@@ -157,6 +163,7 @@ class Sheet(private val scope: CoroutineScope, private val dp: Float) {
             }
             rise = aim
             moving = false
+            leaving = false
             if (aim == 0f) gone()
         }
     }
@@ -228,26 +235,40 @@ fun SheetCard(
     // Changing the page moves the same way as changing the city: out, and in from the other side.
     val slip = remember { Animatable(0f) }
     var turning by remember { mutableStateOf(false) }
-    val page by rememberUpdatedState(at)
-    fun go(to: Int, v: Float = 0f) {
-        if (turning) return
+    // How far the finger went, and a turn that was asked for while another one was on its way.
+    var pulled by remember { mutableFloatStateOf(0f) }
+    var held by remember { mutableStateOf(false) }
+    var next by remember { mutableIntStateOf(0) }
+    // Right after a turn, before the new page is drawn, this is already the new one.
+    var page by remember { mutableIntStateOf(at) }
+    SideEffect { page = at }
+    val calm = Prefs.calm
+    fun go(way: Int, v: Float = 0f) {
+        if (turning) { next = way; return }
         scope.launch {
-            if (to !in 0 until pages) { slip.animateTo(0f, spring(.7f, 400f), v); return@launch }
             turning = true
             try {
-                val way = if (to > page) 1 else -1
-                slip.animateTo(-way * wide * .4f, spring(1f, 1400f, wide * .02f), v)
-                turn(to)
-                Feel.land()
-                slip.snapTo(way * wide * .34f)
-                turning = false
-                slip.animateTo(0f, spring(.86f, 320f))
+                var step = way
+                var speed = v
+                while (step != 0 && page + step in 0 until pages) {
+                    slip.animateTo(-step * wide * .4f, spring(1f, 1400f, wide * .02f), speed)
+                    page += step
+                    turn(page)
+                    Feel.land()
+                    slip.snapTo(step * wide * .34f)
+                    step = next
+                    next = 0
+                    speed = 0f
+                }
             } finally {
                 turning = false
+                next = 0
             }
+            slip.animateTo(0f, spring(if (calm) 1f else .86f, 320f))
         }
     }
-    fun Modifier.slipping() = graphicsLayer { translationX = slip.value; alpha = (1 - abs(slip.value) / (wide * .38f)).coerceIn(0f, 1f) }
+    // With reduced motion a page fades but does not slide, unless a finger moves it.
+    fun Modifier.slipping() = graphicsLayer { translationX = if (calm && !held) 0f else slip.value; alpha = (1 - abs(slip.value) / (wide * .38f)).coerceIn(0f, 1f) }
 
     Box(
         Modifier.fillMaxSize().graphicsLayer { alpha = sheet.lift }.background(Color(0x3D060D1E))
@@ -256,8 +277,9 @@ fun SheetCard(
     val link = remember(sheet) { sheet.link(onClose) }
     val pull = rememberDraggableState { sheet.drag(it) }
     val across = rememberDraggableState { d ->
+        pulled += d
         val end = page == 0 && slip.value + d > 0 || page == pages - 1 && slip.value + d < 0
-        if (!turning) scope.launch { slip.snapTo(slip.value + d * if (end) .15f else .7f) }
+        if (!turning) scope.launch { slip.snapTo(slip.value + d * if (end) .2f else 1f) }
     }
     val name = title(at)
     Column(
@@ -286,7 +308,7 @@ fun SheetCard(
                     collapse { sheet.to(sheet.part, gone = onClose); true }
                 }
             }
-            .draggable(pull, Orientation.Vertical, onDragStopped = { sheet.release(it, onClose) })
+            .draggable(pull, Orientation.Vertical, startDragImmediately = sheet.leaving, onDragStarted = { if (sheet.leaving) sheet.hold(sheet.rise) }, onDragStopped = { sheet.release(it, onClose) })
             .nestedScroll(link),
     ) {
         Column(Modifier.height(room)) {
@@ -295,9 +317,10 @@ fun SheetCard(
             LaunchedEffect(head, body) { if (head > 0 && body > 0) { sheet.tall = head + body; sheet.refit(onClose) } }
             Column(
                 Modifier.fillMaxWidth().onSizeChanged { head = it.height.toFloat() }
-                    .draggable(across, Orientation.Horizontal, enabled = pages > 1, onDragStopped = { v ->
-                        val aim = slip.value + v * .1f
-                        go(if (abs(aim) < 64 * dp) -1 else if (aim < 0) page + 1 else page - 1, v)
+                    .draggable(across, Orientation.Horizontal, enabled = pages > 1, onDragStarted = { pulled = 0f; held = true }, onDragStopped = { v ->
+                        held = false
+                        val aim = pulled + v * .1f
+                        go(if (abs(aim) < 80 * dp) 0 else if (aim < 0) 1 else -1, v)
                     }),
             ) {
                 Box(
@@ -309,14 +332,14 @@ fun SheetCard(
                         .semantics { contentDescription = "Taller or shorter" },
                     Alignment.Center,
                 ) { Box(Modifier.size(38.dp, 5.dp).background(Color.White.copy(.5f), Capsule())) }
-                Row(Modifier.fillMaxWidth().padding(8.dp, 0.dp, 8.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Arrow(false, if (at > 0) title(at - 1) else null) { go(at - 1) }
+                Readable { Row(Modifier.fillMaxWidth().padding(8.dp, 0.dp, 8.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Arrow(false, if (at > 0) title(at - 1) else null) { go(-1) }
                     Row(Modifier.weight(1f).slipping(), Arrangement.Center) {
                         Text(name, Modifier.alignByBaseline(), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        note(at)?.let { Text("  $it", Modifier.alignByBaseline(), color = Soft, fontSize = 15.sp, maxLines = 1) }
+                        note(at)?.let { Text("  $it", Modifier.alignByBaseline().weight(1f, fill = false), color = Soft, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     }
-                    Arrow(true, if (at < pages - 1) title(at + 1) else null) { go(at + 1) }
-                }
+                    Arrow(true, if (at < pages - 1) title(at + 1) else null) { go(1) }
+                } }
             }
             key(at) {
                 Column(Modifier.weight(1f).fillMaxWidth().slipping().verticalScroll(rememberScrollState())) {

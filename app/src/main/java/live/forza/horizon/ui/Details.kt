@@ -56,8 +56,6 @@ import live.forza.horizon.data.Card
 import live.forza.horizon.data.Hour
 import live.forza.horizon.data.Prefs
 import live.forza.horizon.data.Sea
-import live.forza.horizon.data.waveNumber
-import live.forza.horizon.data.waveUnit
 import live.forza.horizon.data.Store
 import live.forza.horizon.data.Weather
 import live.forza.horizon.data.clock
@@ -67,6 +65,8 @@ import live.forza.horizon.data.distanceNumber
 import live.forza.horizon.data.hourLabel
 import live.forza.horizon.data.hourOf
 import live.forza.horizon.data.pressureNumber
+import live.forza.horizon.data.waveNumber
+import live.forza.horizon.data.waveUnit
 import live.forza.horizon.data.windNumber
 import live.forza.horizon.sky.SkyState
 
@@ -189,13 +189,13 @@ fun metrics(card: Card, w: Weather, now: Double, sea: Sea?, place: String): List
             )
         }
         Card.Sea -> {
-            sea ?: return emptyList()
+            val height = sea?.now(now) ?: return emptyList()
             val top = day.filter { sea.at(it.time) != null }.maxByOrNull { sea.at(it.time)!! }
-            val most = top?.let { sea.at(it.time) } ?: sea.height
+            val most = top?.let { sea.at(it.time) } ?: height
             listOf(
                 Metric(
-                    "Sea", Icons.Waves, waveNumber(sea.height), "$waveUnit waves" + (sea.from?.let { " from the ${compassName(it)}" } ?: ""),
-                    if (top != null && most > sea.height * 1.15f + .1f) "Highest ${on(top)}, ${waveNumber(most)} $waveUnit." else if (day.minOf { sea.at(it.time) ?: most } < sea.height * .75f) "The waves become lower in the next day." else "The waves stay about the same for a day.",
+                    "Sea", Icons.Waves, waveNumber(height), "$waveUnit waves" + (sea.from?.let { " from the ${compassName(it)}" } ?: ""),
+                    if (top != null && most > height * 1.15f + .1f) "Highest ${on(top)}, ${waveNumber(most)} $waveUnit." else if (day.minOf { sea.at(it.time) ?: most } < height * .75f) "The waves become lower in the next day." else "The waves stay about the same for a day.",
                     "The open sea nearest to $place, about ${distanceNumber(sea.km)} ${Prefs.distance.label} away. At the shore and in a harbor it can be very different. For a trip at sea, use the official marine forecast.",
                     Blues, ::waveNumber, from = 0f, span = 2f,
                     facts = listOfNotNull(sea.water?.let { "Water" to degrees(it) }, sea.period?.let { "Time between waves" to "${it.roundToInt()} seconds" }),
@@ -228,24 +228,24 @@ fun Details(card: Card, day: Int, state: SkyState) = Column(verticalArrangement 
 }
 
 @Composable
-internal fun Panel(content: @Composable () -> Unit) =
-    Column(Modifier.fillMaxWidth().background(Color.White.copy(.07f), CardShape).padding(18.dp, 16.dp)) { content() }
+internal fun Panel(chart: Boolean = false, content: @Composable () -> Unit) =
+    Column(Modifier.fillMaxWidth().background(Color.White.copy(.07f), CardShape).padding(18.dp, 16.dp)) { if (chart) Readable { content() } else content() }
 
 @Composable
 private fun MetricPage(m: Metric, state: SkyState, titled: Boolean) {
     val w = state.weather
     if (titled) Box(Modifier.padding(horizontal = 4.dp)) { CardTitle(m.icon, m.title) }
     Headline(m.now, m.unit, m.line)
-    Panel { MetricChart(m, state) }
+    Panel(chart = true) { MetricChart(m, state) }
     val days = w.days.map { d -> d to w.hoursOf(d, 0.0).mapNotNull(m.value) }.filter { it.second.size > 3 }
-    if (days.size > 1) Panel {
+    if (days.size > 1) Panel(chart = true) {
         val high = m.also?.takeIf { it.first == "gusts" }?.second
         val rows = days.map { (d, v) -> Triple(d.name, v.min(), if (high != null) w.hoursOf(d, 0.0).mapNotNull(high).max() else v.max()) }
         val lo = m.from ?: rows.minOf { it.second }
         val hi = m.to ?: maxOf(rows.maxOf { it.third }, lo + m.span)
         for ((name, a, b) in rows) Row(Modifier.height(40.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-            Text(name, Modifier.width(52.dp), fontWeight = FontWeight.Medium, maxLines = 1)
-            Text(m.show(a), Modifier.width(48.dp), color = Soft, textAlign = TextAlign.End)
+            Text(name, Modifier.width(52.dp.text()), fontWeight = FontWeight.Medium, softWrap = false)
+            Text(m.show(a), Modifier.width(48.dp.text()), color = Soft, textAlign = TextAlign.End, softWrap = false)
             Canvas(Modifier.weight(1f).height(5.dp)) {
                 val r = CornerRadius(size.height / 2)
                 drawRoundRect(Color.White.copy(.14f), cornerRadius = r)
@@ -253,7 +253,7 @@ private fun MetricPage(m: Metric, state: SkyState, titled: Boolean) {
                 val x1 = ((b - lo) / (hi - lo) * size.width).coerceAtLeast(x0 + size.height)
                 drawRoundRect(Brush.horizontalGradient(m.colors.reversed(), x0, x1), Offset(x0, 0f), Size(x1 - x0, size.height), r)
             }
-            Text(m.show(b), Modifier.width(48.dp), fontWeight = FontWeight.Medium, textAlign = TextAlign.End)
+            Text(m.show(b), Modifier.width(48.dp.text()), fontWeight = FontWeight.Medium, textAlign = TextAlign.End, softWrap = false)
         }
     }
     Facts(m.facts)

@@ -1,9 +1,6 @@
 package live.forza.horizon.data
 
 import androidx.annotation.DrawableRes
-import live.forza.horizon.R
-import org.json.JSONArray
-import org.json.JSONObject
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.asin
@@ -13,6 +10,9 @@ import kotlin.math.roundToInt
 import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.math.sqrt
+import live.forza.horizon.R
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** What the sky shader draws. All values are 0..1, except rain and snow, which go to 1.3. */
 data class Look(
@@ -111,6 +111,8 @@ class Hour(val time: Long, val temp: Float, val code: Int, val cloud: Float, val
     val wind: Float?, val from: Float?, val feels: Float?, val humidity: Float?, val aqi: Float?)
 class Day(val start: Long, val name: String, val code: Int, val low: Float, val high: Float, val wind: Float, val mm: Float, val sunrise: Long, val sunset: Long) {
     val sky get() = Sky.of(code)
+    /** False when the sun stays up or down all day. The source then gives midnight for both. */
+    val turns get() = sunset - sunrise in 60..86340
 }
 
 /** "Today", "Tomorrow" or "Saturday". */
@@ -118,6 +120,15 @@ fun longName(time: Double, now: Double, offset: Int): String = when (val d = loc
     0L -> "Today"
     1L -> "Tomorrow"
     else -> listOf("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")[Math.floorMod(localDay(now, offset) + d + 4, 7L).toInt()]
+}
+
+/** How long ago, in the unit that fits. */
+fun ago(minutes: Int): String = when {
+    minutes < 1 -> "just now"
+    minutes < 60 -> "$minutes min ago"
+    minutes < 120 -> "1 hour ago"
+    minutes < 48 * 60 -> "${minutes / 60} hours ago"
+    else -> "${minutes / 1440} days ago"
 }
 
 /** "3 January" */
@@ -132,7 +143,27 @@ class Weather(
     val hours: List<Hour>, val days: List<Day>, val aqi: Int?, val kp: Float, val fetched: Long,
     /** Set when temperature, wind and the rest come from a station and not from the model. */
     val measured: Measured? = null,
+    /** The hour that the values of now are from, when the forecast is old. */
+    private val aged: Long = 0,
 ) {
+    /**
+     * An old forecast as it is at this moment: the days that are over are gone, and now is what it said for this
+     * hour. Null when less than a day of it is left.
+     */
+    fun at(now: Double): Weather? {
+        if (hours.last().time < now + 86400) return null
+        val left = days.filter { it.start + 86400 > now }.ifEmpty { return null }
+        val h = hour(now)
+        val old = now - fetched / 1000.0 > 90 * 60
+        if (left.size == days.size && (!old || aged == h.time)) return this
+        val named = left.mapIndexed { i, d -> if (i > 0 || d.name == "Today") d else Day(d.start, "Today", d.code, d.low, d.high, d.wind, d.mm, d.sunrise, d.sunset) }
+        return if (!old) Weather(offset, temp, feels, code, cloud, mm, humidity, pressure, wind, gust, windFrom, hours, named, aqi, kp, fetched, measured)
+        else Weather(
+            offset, h.temp, h.feels ?: h.temp, h.code, h.cloud, h.mm, h.humidity?.roundToInt() ?: humidity, h.hPa, h.wind ?: wind, h.gust,
+            h.from ?: windFrom, hours, named, h.aqi?.roundToInt(), kp, fetched, null, h.time,
+        )
+    }
+
     fun hour(time: Double): Hour = hours[((time - hours[0].time) / 3600).roundToInt().coerceIn(0, hours.lastIndex)]
 
     fun day(time: Double): Day = days.lastOrNull { it.start <= time } ?: days.first()
@@ -236,6 +267,7 @@ class Weather(
             val d = o.getJSONObject("daily")
             val offset = o.getInt("utc_offset_seconds")
             fun JSONArray.f(i: Int, or: Float = 0f) = if (isNull(i)) or else getDouble(i).toFloat()
+            fun JSONArray.orNull(i: Int) = if (isNull(i)) null else getDouble(i).toFloat()
             fun JSONObject.f(k: String, or: Float = 0f) = if (isNull(k)) or else getDouble(k).toFloat()
             val ht = h.getJSONArray("time")
             fun hv(k: String) = h.getJSONArray(k)
@@ -262,7 +294,7 @@ class Weather(
                 Hour(
                     ht.getLong(it), temps.f(it), codes.optInt(it, 3), clouds.f(it), mms.f(it), uvs.f(it),
                     vis.f(it, 20000f) / 1000, dews.f(it), hpas.f(it, 1013f), gusts?.f(it) ?: 0f, depth?.f(it) ?: 0f,
-                    winds?.f(it), froms?.f(it), feel?.f(it), wets?.f(it), clean[ht.getLong(it)],
+                    winds?.orNull(it), froms?.orNull(it), feel?.orNull(it), wets?.orNull(it), clean[ht.getLong(it)],
                 )
             }
             val dt = d.getJSONArray("time")

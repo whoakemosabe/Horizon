@@ -9,6 +9,10 @@ import live.forza.horizon.sky.Scene
 import live.forza.horizon.data.fineDegrees
 import live.forza.horizon.data.Aurora
 import live.forza.horizon.data.Card
+import live.forza.horizon.data.Hour
+import live.forza.horizon.data.ago
+import live.forza.horizon.ui.strongest
+import live.forza.horizon.ui.wetLine
 import live.forza.horizon.data.Level
 import live.forza.horizon.data.Measured
 import live.forza.horizon.data.Moon
@@ -251,6 +255,51 @@ class HorizonTest {
         assertNull(sea.at(7300))
         assertEquals(21f, sea.km, 1f)
         assertNull(Sea.parse(json("null"), here, 0))
+        assertEquals(1.4f, sea.now(600.0)!!, .001f)
+        assertNull(sea.now(7 * 86400.0))
+    }
+
+    @Test fun `an old forecast moves on`() {
+        // Seven days, one degree more each hour of the day, asked for at the first midnight.
+        fun week(sun: (Int) -> String = { "${midnight + it * 86400 + 40000}" }, set: (Int) -> String = { "${midnight + it * 86400 + 56000}" }): Weather {
+            fun h(v: (Int) -> Any) = (0 until 168).joinToString(",", "[", "]") { v(it).toString() }
+            fun d(v: (Int) -> Any) = (0..6).joinToString(",", "[", "]") { v(it).toString() }
+            return Weather.parse("""{"utc_offset_seconds":0,"current":{"temperature_2m":-9,"apparent_temperature":-15,"weather_code":3,"wind_speed_10m":4,"wind_direction_10m":10},
+                "hourly":{"time":${h { midnight + it * 3600 }},"temperature_2m":${h { it % 24 }},"weather_code":${h { 3 }},"cloud_cover":${h { 5 }},"precipitation":${h { 0 }},"uv_index":${h { 0 }},
+                "visibility":${h { 9000 }},"dew_point_2m":${h { 0 }},"pressure_msl":${h { 1000 }},"wind_gusts_10m":${h { 9 }},"wind_speed_10m":${h { "null" }}},
+                "daily":{"time":${d { midnight + it * 86400 }},"weather_code":${d { 3 }},"temperature_2m_max":${d { it }},"temperature_2m_min":${d { -it }},"sunrise":${d { sun(it) }},"sunset":${d { set(it) }},"wind_speed_10m_max":${d { 5 }},"precipitation_sum":${d { 0 }}}}""", null, 0f, midnight * 1000)
+        }
+        val w = week()
+        assertSame(w, w.at(midnight + 3600.0))
+        val later = w.at(midnight + 2 * 86400 + 10 * 3600.0)!!
+        assertEquals(listOf("Today", "Fri", "Sat", "Sun", "Mon"), later.days.map { it.name }) // the 31st is a Thursday
+        assertEquals(2f, later.days[0].high, 0f)
+        assertEquals(10f, later.temp, 0f)
+        assertEquals(4f, later.wind, 0f) // the source had none for this hour
+        assertSame(later, later.at(midnight + 2 * 86400 + 10 * 3600.0 + 60))
+        assertNull(w.at(midnight + 6 * 86400 + 3600.0))
+        assertTrue(w.days[0].turns)
+        assertFalse(week({ "${midnight + it * 86400}" }, { "${midnight + it * 86400}" }).days[0].turns)
+        assertEquals(listOf("just now", "59 min ago", "1 hour ago", "47 hours ago", "2 days ago"), listOf(0, 59, 119, 2879, 2880).map(::ago))
+    }
+
+    @Test fun `rain in words`() {
+        fun day(vararg wet: Int, code: (Int) -> Int = { 63 }) = wetLine((0..23).map { Hour(midnight + it * 3600, 1f, if (it in wet) code(it) else 3, 0f, if (it in wet) 1f else 0f, 0f, 9f, 0f, 1000f, 5f, 0f, 3f, 0f, 0f, 50f, null) }, 0)
+        assertEquals("It stays dry.", day())
+        assertEquals("Rain until 03:00.", day(0, 1, 2))
+        assertEquals("Snow from 22:00.", day(22, 23) { 73 })
+        assertEquals("Rain and snow from 05:00 to 08:00.", day(5, 6, 7) { if (it == 5) 73 else 63 })
+        assertEquals("Rain at times, from 02:00 to 21:00.", day(2, 3, 19, 20))
+        assertEquals("Rain all the time.", day(*(0..23).toList().toIntArray()))
+    }
+
+    @Test fun `the strongest wind of now is the one that is measured`() {
+        val now = midnight + 3 * 3600.0
+        val w = Weather.parse(forecast(), null, 0f, 0, Measured("Station", now - 300, 2f, 20f, 30f, 200f, 70, 1000f))
+        val (hour, from) = strongest(w, w.hours.filter { it.time > now - 1800 && it.time < now + 5 * 3600 }, now)
+        assertEquals(now.toLong(), hour.time)
+        assertEquals(200f, from!!, 0f)
+        assertEquals(23, ((strongest(w, w.hours, midnight + 40 * 3600.0 - 86400 * 9).first.time - midnight) / 3600).toInt())
     }
 
     @Test fun `names of days`() {

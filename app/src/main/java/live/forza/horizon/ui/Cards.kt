@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -61,12 +63,16 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.kyant.shapes.RoundedRectangle
 import kotlin.math.abs
@@ -75,7 +81,9 @@ import kotlin.math.sin
 import kotlinx.coroutines.launch
 import live.forza.horizon.data.Curve
 import live.forza.horizon.data.Day
+import live.forza.horizon.data.Moon
 import live.forza.horizon.data.Prefs
+import live.forza.horizon.data.Sea
 import live.forza.horizon.data.Sky
 import live.forza.horizon.data.Sun
 import live.forza.horizon.data.clock
@@ -83,17 +91,15 @@ import live.forza.horizon.data.codeIcon
 import live.forza.horizon.data.codeLabel
 import live.forza.horizon.data.compassShort
 import live.forza.horizon.data.degrees
-import live.forza.horizon.data.fineDegrees
 import live.forza.horizon.data.distanceNumber
+import live.forza.horizon.data.fineDegrees
 import live.forza.horizon.data.hourLabel
 import live.forza.horizon.data.hourOf
-import live.forza.horizon.data.Moon
-import live.forza.horizon.data.Sea
 import live.forza.horizon.data.pressureNumber
-import live.forza.horizon.data.waveNumber
-import live.forza.horizon.data.waveUnit
 import live.forza.horizon.data.rainText
 import live.forza.horizon.data.shown
+import live.forza.horizon.data.waveNumber
+import live.forza.horizon.data.waveUnit
 import live.forza.horizon.data.windNumber
 import live.forza.horizon.data.windText
 import live.forza.horizon.sky.SkyState
@@ -108,11 +114,15 @@ fun CardTitle(icon: ImageVector, text: String, trailing: @Composable () -> Unit 
     }
 }
 
+/** The number of a card with its unit. It gets smaller when the card is narrow. */
 @Composable
-private fun Big(value: String, unit: String = "") = Row(Modifier.padding(top = 6.dp)) {
-    Text(value, Modifier.alignByBaseline(), fontSize = 30.sp, fontWeight = FontWeight.Medium, letterSpacing = (-.5).sp)
-    if (unit.isNotEmpty()) Text(" $unit", Modifier.alignByBaseline(), fontSize = 15.sp, fontWeight = FontWeight.Medium)
-}
+private fun Big(value: String, unit: String = "") = Text(
+    buildAnnotatedString {
+        append(value)
+        if (unit.isNotEmpty()) withStyle(SpanStyle(fontSize = .5.em, letterSpacing = 0.sp)) { append(" $unit") }
+    },
+    Modifier.padding(top = 6.dp), autoSize = TextAutoSize.StepBased(16.sp, 30.sp, .5.sp), fontWeight = FontWeight.Medium, letterSpacing = (-.5).sp, maxLines = 1,
+)
 
 @Composable
 private fun Small(text: String, modifier: Modifier = Modifier) =
@@ -240,6 +250,7 @@ fun HoursCard(state: SkyState) {
                     }
                 }
             }
+            var end = -99f
             steps.forEachIndexed { i, h ->
                 val u = h.toFloat()
                 if (show == Curve.Wind) {
@@ -261,7 +272,9 @@ fun HoursCard(state: SkyState) {
                 val above = if (show == Curve.Temp) 10.dp.toPx() else 4.dp.toPx()
                 drawText(t, topLeft = Offset(x(u) - t.size.width / 2, (y(v) - above - t.size.height).coerceAtLeast(24.dp.toPx())), alpha = grow.value.coerceIn(0f, 1f))
                 val l = measurer.measure(if (h == 0) "Now" else hourLabel(hourOf(base + u * 3600, w.offset)), plain)
-                drawText(l, topLeft = Offset(x(u) - l.size.width / 2, 120.dp.toPx()))
+                val left = (x(u) - l.size.width / 2).coerceAtMost(size.width - l.size.width - 6.dp.toPx())
+                // Large text on a small screen has no room for every hour.
+                if (left > end + 3.dp.toPx()) { drawText(l, topLeft = Offset(left, 120.dp.toPx())); end = left + l.size.width }
             }
             val u = state.ahead
             val dot = when (show) {
@@ -335,9 +348,9 @@ private fun DaysBars(days: List<Day>, open: (Int) -> Unit) {
                 Modifier.height(48.dp).clickable(null, null, onClickLabel = "Open the day", role = Role.Button) { Feel.tap(); open(i) },
                 Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
             ) {
-                Text(d.name, Modifier.width(52.dp), fontWeight = FontWeight.Medium, maxLines = 1)
+                Text(d.name, Modifier.width(52.dp.text()), fontWeight = FontWeight.Medium, softWrap = false)
                 Image(painterResource(codeIcon(d.code, false)), codeLabel(d.code, false), Modifier.size(28.dp))
-                Text(degrees(d.low), Modifier.width(38.dp), color = Soft, textAlign = TextAlign.End, fontWeight = FontWeight.Medium)
+                Text(degrees(d.low), Modifier.width(38.dp.text()), color = Soft, textAlign = TextAlign.End, fontWeight = FontWeight.Medium, softWrap = false)
                 Canvas(Modifier.weight(1f).height(5.dp)) {
                     val r = CornerRadius(size.height / 2)
                     drawRoundRect(Color.White.copy(.16f), cornerRadius = r)
@@ -346,7 +359,7 @@ private fun DaysBars(days: List<Day>, open: (Int) -> Unit) {
                     val b = ((d.high - lo) / span * size.width).coerceAtLeast(a + size.height)
                     drawRoundRect(Brush.horizontalGradient(listOf(Cold, Warm), a, b), Offset(a, 0f), Size(b - a, size.height), r)
                 }
-                Text(degrees(d.high), Modifier.width(38.dp), textAlign = TextAlign.End, fontWeight = FontWeight.Medium)
+                Text(degrees(d.high), Modifier.width(38.dp.text()), textAlign = TextAlign.End, fontWeight = FontWeight.Medium, softWrap = false)
             }
         }
     }
@@ -358,7 +371,7 @@ private fun DaysCurve(days: List<Day>, open: (Int) -> Unit) {
     val icons = days.map { painterResource(codeIcon(it.code, false)) }
     val style = TextStyle(color = Color.White, fontFamily = Hanken, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     val draw = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { draw.animateTo(1f, tween(900, 120)) }
+    LaunchedEffect(Unit) { if (Prefs.calm) draw.snapTo(1f) else draw.animateTo(1f, tween(520, 60)) }
     Canvas(
         Modifier.padding(top = 14.dp, bottom = 6.dp).fillMaxWidth().height(208.dp).semantics {
             contentDescription = days.joinToString { "${it.name}: ${degrees(it.low)} to ${degrees(it.high)}" }
@@ -436,14 +449,14 @@ private fun Ticks(count: Int, value: Float, color: (Int) -> Color) {
 private val Pad = Modifier.padding(18.dp, 16.dp)
 
 @Composable
-fun WindCard(state: SkyState) = Box(Modifier.fillMaxSize()) {
+fun WindCard(state: SkyState) = BoxWithConstraints(Modifier.fillMaxSize()) {
     val w = state.weather
     Column(Pad) {
         CardTitle(Icons.Wind, "Wind")
         Big(windNumber(w.wind), Prefs.wind.label)
         Small("Gusts ${windNumber(w.gust)}\nFrom ${compassShort(w.windFrom)}")
     }
-    Canvas(Modifier.align(Alignment.BottomEnd).padding(12.dp).size(82.dp)) {
+    Canvas(Modifier.align(Alignment.BottomEnd).padding(12.dp).size(minOf(82.dp, maxWidth * .46f))) {
         state.tick
         val c = center
         val out = size.minDimension / 2
@@ -471,8 +484,10 @@ private fun polygon(p: List<Offset>) = Path().apply {
 @Composable
 fun SunCard(state: SkyState) = Box(Modifier.fillMaxSize()) {
     val w = state.weather
-    val events = w.days.flatMap { listOf(it.sunrise to "Sunrise", it.sunset to "Sunset") }.filter { it.first > 0 }
-    val next = events.firstOrNull { it.first > state.now }
+    val next = w.days.filter { it.turns }.flatMap { listOf(it.sunrise to "Sunrise", it.sunset to "Sunset") }
+        .firstOrNull { it.first > state.now && it.first < state.now + 86400 }
+    // Far north and south it can stay up or down for weeks.
+    val up = Sun.height(state.spot, state.now) > 0
     Canvas(Modifier.fillMaxSize()) {
         val top = size.height - 74.dp.toPx()
         fun y(t: Float): Float {
@@ -493,19 +508,20 @@ fun SunCard(state: SkyState) = Box(Modifier.fillMaxSize()) {
         val p = (t - day.sunrise) / length
         val night = (86400 - length) / 2
         val at = when {
+            !day.turns -> if (up) .5 else .12
             p < 0 -> .3 - (day.sunrise - t) / night * .3
             p > 1 -> .7 + (t - day.sunset) / night * .3
             else -> .3 + p * .4
         }.toFloat().coerceIn(.05f, .95f)
         val c = Offset(at * size.width, y(at))
-        val a = if (p in 0.0..1.0) 1f else .5f
+        val a = if (if (day.turns) p in 0.0..1.0 else up) 1f else .5f
         drawCircle(Brush.radialGradient(listOf(Color(0xFFFFCF6A).copy(.6f * a), Color.Transparent), c, 26.dp.toPx()), 26.dp.toPx(), c)
         drawCircle(Warm, 8.dp.toPx(), c, alpha = a)
     }
     Column(Pad) {
         CardTitle(Icons.SunHorizon, "Sun")
-        Big(next?.let { clock(it.first.toDouble(), w.offset) } ?: "\u2013")
-        Small(next?.second ?: "No sunrise this week")
+        Big(next?.let { clock(it.first.toDouble(), w.offset) } ?: if (up) "All day" else "All night")
+        Small(next?.second ?: if (up) "The sun does not set" else "The sun does not rise")
     }
 }
 
@@ -518,7 +534,7 @@ fun MoonCard(state: SkyState) = Box(Modifier.fillMaxSize()) {
         Big("${(Moon.lit(state.now) * 100).roundToInt()}", "% lit")
         Small(Moon.name(phase))
     }
-    Canvas(Modifier.align(Alignment.BottomEnd).padding(16.dp).size(74.dp)) { moon(image, phase, state.spot.lat < 0) }
+    Canvas(Modifier.align(Alignment.BottomEnd).padding(14.dp).size(66.dp)) { moon(image, phase, state.spot.lat < 0) }
 }
 
 /** Waves that roll by, higher and slower when the sea is rough. */
@@ -526,7 +542,8 @@ fun MoonCard(state: SkyState) = Box(Modifier.fillMaxSize()) {
 fun SeaCard(state: SkyState, sea: Sea) = Box(Modifier.fillMaxSize()) {
     Canvas(Modifier.fillMaxSize().clip(CardShape)) {
         state.tick
-        val high = (2.5f + sea.height * 2.2f).coerceAtMost(12f)
+        val height = sea.now(state.now) ?: sea.height
+        val high = (2.5f + height * 2.2f).coerceAtMost(12f)
         val pace = 9f / (sea.period ?: 8f).coerceIn(3f, 16f)
         for (row in 0..2) {
             val y0 = size.height - (42 - row * 15).dp.toPx()
@@ -543,7 +560,7 @@ fun SeaCard(state: SkyState, sea: Sea) = Box(Modifier.fillMaxSize()) {
     }
     Column(Pad) {
         CardTitle(Icons.Waves, "Sea")
-        Big(waveNumber(sea.height), waveUnit)
+        Big(waveNumber(sea.now(state.now) ?: sea.height), waveUnit)
         Small(listOfNotNull(sea.from?.let { "Waves from ${compassShort(it)}" }, sea.water?.let { "Water ${degrees(it)}" }).joinToString("\n"))
     }
 }
@@ -609,7 +626,7 @@ fun FeelsCard(state: SkyState) = Box(Modifier.fillMaxSize()) {
         Big(degrees(w.feels))
         Small(
             if (gap < 0) "${-gap}° colder than the air" else if (gap > 0) "$gap° warmer than the air" else "Same as the air",
-            Modifier.widthIn(max = 96.dp),
+            Modifier.padding(end = 30.dp).widthIn(max = 96.dp.text()),
         )
     }
     Canvas(Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 18.dp).size(22.dp, 104.dp)) {

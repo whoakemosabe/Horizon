@@ -72,8 +72,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import com.kyant.shapes.RoundedRectangle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.kyant.shapes.RoundedRectangle
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import live.forza.horizon.BuildConfig
 import live.forza.horizon.data.Card
@@ -91,15 +92,14 @@ import live.forza.horizon.data.windText
 import live.forza.horizon.notify.Notifier
 import live.forza.horizon.update.UpdateState
 import live.forza.horizon.update.Updater
-import kotlin.math.roundToInt
 
 private enum class Page(val title: String) { Main("Settings"), Cards("Cards"), Sources("Sources and licenses") }
 
 @Composable
 fun SettingsScreen(open: Boolean, store: Store, onClose: () -> Unit) = AnimatedVisibility(
     open,
-    enter = slideInHorizontally(spring(.9f, 380f)) { it / 3 } + fadeIn(),
-    exit = slideOutHorizontally(spring(1f, 420f)) { it / 3 } + fadeOut(),
+    enter = if (Prefs.calm) fadeIn() else slideInHorizontally(spring(.9f, 380f)) { it / 3 } + fadeIn(),
+    exit = if (Prefs.calm) fadeOut() else slideOutHorizontally(spring(1f, 420f)) { it / 3 } + fadeOut(),
 ) {
     var page by rememberSaveable { mutableStateOf(Page.Main) }
     val back = { if (page == Page.Main) onClose() else page = Page.Main }
@@ -120,7 +120,8 @@ fun SettingsScreen(open: Boolean, store: Store, onClose: () -> Unit) = AnimatedV
             page,
             transitionSpec = {
                 val d = if (targetState == Page.Main) -1 else 1
-                (slideInHorizontally(spring(.9f, 420f)) { d * it / 4 } + fadeIn()) togetherWith
+                if (Prefs.calm) fadeIn() togetherWith fadeOut()
+                else (slideInHorizontally(spring(.9f, 420f)) { d * it / 4 } + fadeIn()) togetherWith
                     (slideOutHorizontally(spring(1f, 420f)) { -d * it / 4 } + fadeOut())
             },
             label = "page",
