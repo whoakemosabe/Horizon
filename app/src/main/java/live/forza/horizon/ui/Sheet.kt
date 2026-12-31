@@ -169,7 +169,7 @@ class Sheet(private val scope: CoroutineScope, private val dp: Float) {
     }
 
     private companion object {
-        const val PART = .6f
+        const val PART = .78f
         const val FLICK = 420f
         const val HARD = 2600f
     }
